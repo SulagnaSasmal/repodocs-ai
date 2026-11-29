@@ -2,7 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertPathsExist, displayPath, exitWithTargetError, parseTargets } from "./lib/cli-targets.mjs";
-import { brokenTables, fencedCode, headingLikeParagraphs, headings, htmlNodes, indentedCode, lineOf, proseOnly, tables } from "./lib/markdown-doc.mjs";
+import { brokenTables, fencedCode, headingLikeParagraphs, headings, htmlNodes, indentedCode, lineOf, linkTargets, proseOnly, tables } from "./lib/markdown-doc.mjs";
+import { browserUrl, hasElements, isScriptUrl, remoteImages, schemeOf, unsafeHtml } from "./lib/html-safety.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -16,6 +17,9 @@ const targetDirectories = ["examples", "generated"];
 // The HTML tags in a piece of text, read the way a browser reads them: from
 // "<" and a letter to the next ">" outside quotes. One pass, so a run of
 // "<a <a <a" with no ">" cannot make every check rescan the rest of the page.
+// Every start tag in a piece of text, as written, for counting block
+// elements left open (the browser closes them silently, so the parsed tree
+// cannot show it).
 function htmlTags(text) {
   const tags = [];
   let index = text.indexOf("<");
@@ -40,32 +44,6 @@ function htmlTags(text) {
     }
   }
   return tags;
-}
-
-function scriptLinks(prose) {
-  const tags = htmlTags(prose);
-  const attributeValues = (names) => tags.flatMap((tag) => [...tag.matchAll(new RegExp(`[\\s"'/](?:${names})\\s*=\\s*(?:"([^"]*)"|'([^']*)'|([^"'>\\s]+))`, "gi"))].map((match) => match[1] ?? match[2] ?? match[3]));
-  const targets = [
-    ...[...prose.matchAll(/\]\(((?:[^()]|\((?:[^()]|\([^()]*\))*\))*)\)/g)].map((match) => match[1]),
-    ...[...prose.matchAll(/^\s{0,3}\[[^\]]+\]:\s*(\S+)/gm)].map((match) => match[1]),
-    // Attributes on real tags (a literal "<", not the escaped "&lt;").
-    // A quoted value runs to its closing quote: browsers drop tabs and newlines inside it ("java\nscript:").
-    ...attributeValues("href|src|action|formaction|xlink:href|data|poster|background|srcdoc|codebase|cite|longdesc|ping|manifest|icon"),
-    // srcset lists several URLs separated by commas; each one counts.
-    ...attributeValues("srcset").flatMap((value) => String(value).split(",").map((entry) => entry.trim().split(/\s+/)[0])),
-    // Autolinks: <javascript:...>
-    ...[...prose.matchAll(/<([a-z][a-z0-9+.-]*:[^>\s]*)>/gi)].map((match) => match[1])
-  ];
-  return targets.filter((target) => {
-    const decoded = String(target)
-      .replace(/&#x([0-9a-f]+);?/gi, (match, hex) => String.fromCodePoint(parseInt(hex, 16)))
-      .replace(/&#(\d+);?/g, (match, decimal) => String.fromCodePoint(Number(decimal)))
-      .replace(/&colon;/gi, ":")
-      .replace(/&tab;|&newline;/gi, "")
-      .replace(/[\u0000- \u007f]+/g, "")
-      .toLowerCase();
-    return /^(javascript|vbscript|data):/.test(decoded);
-  });
 }
 
 // Markdown mistakes that change what renders: an unclosed code fence (the
@@ -468,32 +446,40 @@ async function main() {
     }
 
     // HTML that runs script, loads content or redirects on a docs site that
-    // renders raw HTML. Code blocks and code spans are left out.
-    const tags = htmlTags(prose);
-    const anyTag = (pattern) => tags.some((tag) => pattern.test(tag));
-    const unsafeHtml = [
-      // The tag names are also matched anywhere in the text, so a split such
-      // as "<scr<script>ipt>" is caught however a renderer reads it.
-      [/<script\b/i.test(prose), "<script>"],
-      [/<iframe\b/i.test(prose), "<iframe>"],
-      [/<(?:object|embed)\b|<\/object>/i.test(prose), "<object> or <embed>"],
-      [/<(?:applet|portal|frame|frameset)\b/i.test(prose), "<applet>, <portal> or <frame>"],
-      [anyTag(/^<meta\b[\s\S]*http-equiv/i), "<meta http-equiv>"],
-      [/<form[\s>/]/i.test(prose), "<form>"],
-      [/<style[\s>/]/i.test(prose) || anyTag(/^<link\b[\s\S]*\brel\s*=/i), "<style> or <link>"],
-      [/<base[\s>/]/i.test(prose), "<base>"],
-      [anyTag(/[\s/"']on[a-z]+\s*=/i), "an inline event handler (on...=)"],
-      [anyTag(/\sstyle\s*=\s*["'][^"']*url\s*\(/i), "a style attribute that loads a URL"]
-    ].filter(([found]) => found).map(([, label]) => label);
+    // renders raw HTML. The prose (code blocks and code spans left out) is
+    // parsed the way a browser parses it and checked against an allowlist;
+    // see scripts/lib/html-safety.mjs.
+    const unsafe = unsafeHtml(prose);
+    // A sanitizer that strips tags can put a split tag back together
+    // ("<scr<script>ipt>" becomes "<script>"), so the literal text is refused
+    // even where a browser alone would not run it.
+    if (/<\s*script\b/i.test(prose)) unsafe.push("<script>");
+    if (/<\s*iframe\b/i.test(prose)) unsafe.push("<iframe>");
+    for (const link of linkTargets(content)) {
+      if (isScriptUrl(link.url)) {
+        unsafe.push(`a ${schemeOf(link.url)}: Markdown ${link.type === "image" ? "image" : "link"}`);
+      }
+    }
+    // Markdown renderers differ on what makes a link: CommonMark refuses a
+    // destination with a tab in it, Python-Markdown (MkDocs) may not. Anything
+    // written as a link target counts, however a renderer reads it.
+    const writtenTargets = [
+      ...[...prose.matchAll(/\]\(\s*<?([^)>\s]*(?:[\t ][^)>\s]*)*)/g)].map((match) => match[1]),
+      ...[...prose.matchAll(/^\s{0,3}\[[^\]]+\]:\s*<?(\S+)/gm)].map((match) => match[1])
+    ].map((target) => target.replace(/&#x([0-9a-f]+);?/gi, (match, hex) => String.fromCodePoint(parseInt(hex, 16))).replace(/&#(\d+);?/g, (match, decimal) => String.fromCodePoint(Number(decimal))).replace(/&colon;/gi, ":").replace(/[\t ]/g, ""));
+    for (const target of writtenTargets) {
+      if (isScriptUrl(target)) unsafe.push(`a ${schemeOf(target)}: Markdown link`);
+    }
     // An image from another site loads when the page is viewed (a tracking pixel).
-    if (anyTag(/^<img\b[\s\S]*?[\s"'/]src\s*=\s*["']?(?:https?:)?\/\//i)) {
+    if (remoteImages(prose).length > 0) {
       warnings.push(`${relativePath}: an <img> loads from another site when the page is viewed; host images with the docs`);
     }
     // A Markdown image loads from another site just the same.
-    if (/!\[[^\]]*\]\(\s*<?(?:https?:)?\/\//i.test(prose)) {
+    if (linkTargets(content).some((link) => link.type === "image" && /^(?:https?:)?\/\//i.test(link.url.trim()))) {
       warnings.push(`${relativePath}: a Markdown image loads from another site when the page is viewed; host images with the docs`);
     }
     // A block-level HTML element left open swallows the Markdown after it.
+    const tags = htmlTags(prose);
     for (const tag of ["div", "details", "table", "section", "aside", "blockquote"]) {
       const opened = tags.filter((candidate) => new RegExp(`^<${tag}(?:[\\s/>]|$)`, "i").test(candidate)).length;
       const closed = (prose.match(new RegExp(`</${tag}\\s*>`, "gi")) || []).length;
@@ -501,17 +487,18 @@ async function main() {
         errors.push(`${relativePath}: a <${tag}> is opened ${opened} time${opened === 1 ? "" : "s"} but closed ${closed} time${closed === 1 ? "" : "s"}, so the Markdown after it may not render`);
       }
     }
-    if (scriptLinks(prose).length > 0) {
-      unsafeHtml.push("a javascript:, vbscript: or data: link");
-    }
-    // Frontmatter values end up in page titles, meta tags and links (a
-    // theme may render migration_guide as one), so they carry no HTML or script URLs.
+    // Frontmatter values end up in page titles, meta tags and links (a theme
+    // may render migration_guide as one), so they carry no HTML elements and
+    // no script URLs.
     const frontmatterText = content.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] || "";
-    if (/<\s*(?:script|iframe|object|embed|svg|img|a)\b|<[a-z][^>]*\son[a-z]+\s*=|(?:^|[\s"':])(?:javascript|vbscript)\s*:|\bdata:[a-z]+\/[a-z0-9.+-]+/im.test(frontmatterText.replace(/^[a-z_]+:/gim, ""))) {
-      unsafeHtml.push("HTML or a script URL in the frontmatter");
+    const frontmatterValues = frontmatterText.split(/\r?\n/).map((line) => line.replace(/^\s*(?:-\s+)?[A-Za-z_][\w-]*\s*:\s?/, "").trim().replace(/^(["'])([\s\S]*)\1$/, "$2"));
+    const scriptValue = (value) => /^(?:javascript|vbscript|livescript)\s*:/i.test(browserUrl(value)) || /^data:[a-z]+\/[a-z0-9.+-]+/i.test(browserUrl(value)) || /[\s"'](?:javascript|vbscript)\s*:/i.test(value);
+    const htmlValue = (value) => unsafeHtml(value).length > 0 || (/<\s*(?:a|img)\b/i.test(value) && hasElements(value));
+    if (frontmatterValues.some((value) => htmlValue(value) || scriptValue(value))) {
+      unsafe.push("HTML or a script URL in the frontmatter");
     }
-    if (unsafeHtml.length > 0) {
-      errors.push(`${relativePath}: unsafe HTML that would run script on a docs site: ${[...new Set(unsafeHtml)].join(", ")}`);
+    if (unsafe.length > 0) {
+      errors.push(`${relativePath}: unsafe HTML that would run script on a docs site: ${[...new Set(unsafe)].join(", ")}`);
     }
 
     // A {name} placeholder in the example URL: the spec gave no example value.

@@ -274,3 +274,15 @@ export function sectionRange(content, title) {
   const section = sections(content).find((candidate) => candidate.title === title);
   return section ? [section.start, section.end] : null;
 }
+
+// Where Markdown links, images, link definitions and autolinks point.
+export function linkTargets(content) {
+  const { tree } = useDoc(content);
+  const found = [];
+  visit(tree, (node) => {
+    if (node.type === "link" || node.type === "image" || node.type === "definition") {
+      found.push({ type: node.type, url: node.url || "", start: startOf(node) });
+    }
+  });
+  return found;
+}

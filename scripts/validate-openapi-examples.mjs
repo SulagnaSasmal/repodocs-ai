@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import * as yaml from "js-yaml";
 import { assertPathsExist, displayPath, exitWithTargetError, parseTargets } from "./lib/cli-targets.mjs";
 import { constraintProblem, expandShapes as expandSharedShapes, jsonType as sharedJsonType, resolveSchema as resolveSharedSchema, valueProblems } from "./lib/schema-values.mjs";
+import { parse as parseShell } from "shell-quote";
 import { countSections, fencedCode, inlineCode, inlineCodeSpans, proseOnly, sectionRange, sectionText as markdownSection, tables as markdownTables, withoutFencedCode } from "./lib/markdown-doc.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -416,20 +417,44 @@ function sectionTableHeader(content, heading) {
   return first ? first.header.map((cell) => cell.trim()) : null;
 }
 
+// The words of a shell command the way a POSIX shell splits them, from
+// shell-quote's tokenizer: quotes, backslash escapes and joined pieces
+// ("abc"'!'"def") are handled, and the command ends where the shell would end
+// it (a pipe, ;, &&, an unquoted &, a redirect or a comment). Variables stay
+// as written ("$BASE_URL/payments"), since the doc cannot know their values.
+// An unquoted * or ? in a word (a glob) is kept as the text it was.
+function curlWords(text) {
+  const joined = String(text).replace(/\\\r?\n[ \t]*/g, " ");
+  const words = [];
+  const tokens = parseShell(joined, (name) => `$${name}`);
+  for (const [index, token] of tokens.entries()) {
+    if (typeof token === "string") {
+      words.push(token);
+    } else if (token.op === "glob") {
+      words.push(token.pattern);
+    } else {
+      // An operator or a comment ends the curl command. A lone & followed by
+      // more words is almost always an unquoted URL: the shell runs curl in
+      // the background with the URL cut at the &, then runs the rest.
+      if (token.op === "&" && typeof tokens[index + 1] === "string") {
+        words.cutAt = { op: "&", next: tokens[index + 1] };
+      }
+      break;
+    }
+  }
+  return words;
+}
+
+// A curl command a shell would cut short, as a message, or null.
+function shellCutProblem(command) {
+  const cut = curlWords(command).cutAt;
+  if (!cut) return null;
+  return `has an unquoted & before '${cut.next.slice(0, 40)}'; a shell ends the command there and sends nothing after it, so put the URL in quotes`;
+}
+
 // What a curl command sends: method, headers, cookies, body, Basic auth.
 function parseCurl(text) {
-  const joined = String(text).replace(/\\\n\s*/g, " ");
-  const tokens = [];
-  // A shell word can join quoted and unquoted pieces: "abc"'!'"def".
-  const word = /(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s"']+)+/g;
-  const piece = /"((?:[^"\\]|\\.)*)"|'([^']*)'|([^\s"']+)/g;
-  for (const match of joined.match(word) || []) {
-    let text = "";
-    for (const part of match.matchAll(piece)) {
-      text += part[1] !== undefined ? part[1].replace(/\\(.)/g, "$1") : part[2] !== undefined ? part[2] : part[3];
-    }
-    tokens.push(text);
-  }
+  const tokens = curlWords(text);
   const result = { method: null, rawMethod: null, url: null, get: false, headers: new Map(), headerNames: new Map(), cookies: new Set(), cookiePairs: [], hasBody: false, multipart: false, basicAuth: false, formFields: [], dataPairs: [], dataArgs: [] };
   const addCookies = (text) => text.split(";").map((pair) => pair.trim()).filter(Boolean).forEach((pair) => {
     const separator = pair.indexOf("=");
@@ -1231,6 +1256,10 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
   if (sectionText(content, "Request Example") && curlCount === 0) {
     warn(`the Request Example has no curl command, so the request was not compared with ${specName}`);
   }
+  for (const [position, command] of allRequestCurls.entries()) {
+    const cut = shellCutProblem(command);
+    if (cut) add(`${curlCount > 1 ? `curl command ${position + 1} in ` : ""}the Request Example ${cut}`);
+  }
   // Every curl in the Request Example calls this operation; the first is
   // compared in full, the others by method and path.
   for (const [position, command] of allRequestCurls.slice(1).entries()) {
@@ -1575,6 +1604,8 @@ function guideCurlErrors(content, relativePath, specs, skipSection = null) {
   const blocksHere = fencedCode(content).filter((block) => outsideSkip(block.start));
   for (const block of blocksHere) {
     for (const command of curlCommands(block.body)) {
+      const cut = shellCutProblem(command);
+      if (cut) errors.push(`${relativePath}: the curl command '${command.split("\n")[0].slice(0, 60)}' ${cut}`);
       const curl = parseCurl(command);
       const method = (curl.method || (curl.hasBody ? "POST" : "GET")).toLowerCase();
       for (const { filePath, spec } of specs) {
