@@ -1,18 +1,39 @@
 // Shared rules for example values against an OpenAPI schema.
 //
-// The generator uses them to build examples and to correct a spec's own
-// examples where they break its schema; the OpenAPI check uses the same rules
-// to report problems. Keeping one copy means a generated doc never fails the
-// check for a rule the generator did not know about.
+// Checking is done by Ajv, the standard JSON Schema validator (see
+// schema-check.mjs); this module builds example values and corrects a spec's
+// own examples where Ajv finds they break its schema. The generator and the
+// OpenAPI check both use it, so a generated doc never fails the check for a
+// rule the generator did not know about.
 
 // How deep examples are built and checked. Both use the same limit, so a
 // value the generator stops building at is never checked as if complete
 // (recursive schemas would otherwise always fail).
 export const MAX_EXAMPLE_DEPTH = 10;
 
+import { formatAccepts, schemaProblems, valueProblem } from "./schema-check.mjs";
+
 // Follows $ref (with OpenAPI 3.1 sibling keywords applied on top) and merges
 // allOf, so properties and required fields from every part are kept.
+// Results are kept per spec, so the same schema always resolves to the same
+// object: the compiled-validator cache in schema-check.mjs is keyed on it.
+const resolvedCache = new WeakMap();
 export function resolveSchema(spec, schema, depth = 0) {
+  if (!schema || typeof schema !== "object" || !spec || typeof spec !== "object") {
+    return resolveUncached(spec, schema, depth);
+  }
+  let perSpec = resolvedCache.get(spec);
+  if (!perSpec) {
+    perSpec = new WeakMap();
+    resolvedCache.set(spec, perSpec);
+  }
+  if (!perSpec.has(schema)) {
+    perSpec.set(schema, resolveUncached(spec, schema, depth));
+  }
+  return perSpec.get(schema);
+}
+
+function resolveUncached(spec, schema, depth = 0) {
   let resolved = schema;
   while (resolved && typeof resolved === "object" && typeof resolved.$ref === "string" && resolved.$ref.startsWith("#/") && depth < 20) {
     const { $ref, ...siblings } = resolved;
@@ -85,48 +106,9 @@ function typeFits(actual, types) {
   return types.length === 0 || types.includes(actual) || (actual === "integer" && types.includes("number"));
 }
 
-const daysInMonth = (year, month) => [31, (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0 ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
-
-function validDate(year, month, day) {
-  return month >= 1 && month <= 12 && day >= 1 && day <= daysInMonth(year, month);
-}
-
-function validTime(hour, minute, second) {
-  // 60 allows a leap second.
-  return hour <= 23 && minute <= 59 && second <= 60;
-}
-
-// Format checks. date and date-time follow RFC 3339, as OpenAPI requires:
-// real calendar days, a time with seconds, and a time-zone offset.
+// Whether a string is valid for a format (date and date-time as RFC 3339), by ajv-formats.
 export function formatValid(value, format) {
-  switch (format) {
-    case "date": {
-      const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-      return Boolean(match) && validDate(Number(match[1]), Number(match[2]), Number(match[3]));
-    }
-    case "date-time": {
-      const match = /^(\d{4})-(\d{2})-(\d{2})[Tt](\d{2}):(\d{2}):(\d{2})(\.\d+)?([Zz]|[+-](\d{2}):(\d{2}))$/.exec(value);
-      return Boolean(match) && validDate(Number(match[1]), Number(match[2]), Number(match[3]))
-        && validTime(Number(match[4]), Number(match[5]), Number(match[6]))
-        && (!match[9] || (Number(match[9]) <= 23 && Number(match[10]) <= 59));
-    }
-    case "time": {
-      const match = /^(\d{2}):(\d{2}):(\d{2})(\.\d+)?([Zz]|[+-]\d{2}:\d{2})?$/.exec(value);
-      return Boolean(match) && validTime(Number(match[1]), Number(match[2]), Number(match[3]));
-    }
-    case "email":
-    case "idn-email":
-      return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(value);
-    case "uuid":
-      return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
-    case "uri":
-    case "url":
-      return /^[A-Za-z][A-Za-z0-9+.-]*:\S*$/.test(value);
-    case "ipv4":
-      return /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/.test(value);
-    default:
-      return true;
-  }
+  return formatAccepts(format, value);
 }
 
 const patternCache = new Map();
@@ -151,149 +133,32 @@ export function compilePattern(pattern) {
   return patternCache.get(pattern);
 }
 
-// A value outside the schema's range, length, format or pattern, as a phrase.
-export function constraintProblem(value, shape) {
-  if (typeof value === "number") {
-    if (typeof shape.minimum === "number" && (shape.exclusiveMinimum === true ? value <= shape.minimum : value < shape.minimum)) {
-      return `is ${value}, below the spec's minimum of ${shape.minimum}`;
-    }
-    if (typeof shape.maximum === "number" && (shape.exclusiveMaximum === true ? value >= shape.maximum : value > shape.maximum)) {
-      return `is ${value}, above the spec's maximum of ${shape.maximum}`;
-    }
-    if (typeof shape.exclusiveMinimum === "number" && value <= shape.exclusiveMinimum) {
-      return `is ${value}, not above the spec's exclusive minimum of ${shape.exclusiveMinimum}`;
-    }
-    if (typeof shape.exclusiveMaximum === "number" && value >= shape.exclusiveMaximum) {
-      return `is ${value}, not below the spec's exclusive maximum of ${shape.exclusiveMaximum}`;
-    }
-    if (typeof shape.multipleOf === "number" && shape.multipleOf > 0 && Math.abs(value / shape.multipleOf - Math.round(value / shape.multipleOf)) > 1e-9) {
-      return `is ${value}, not a multiple of ${shape.multipleOf}`;
-    }
+// A value outside the schema's range, length, format or pattern, as a
+// phrase ("is 'abc', which is not a valid uuid"), checked by Ajv.
+const ownConstraints = new WeakMap();
+export function constraintProblem(value, shape, spec = {}) {
+  if (!shape) return null;
+  // Only the value's own constraints: nested fields are checked elsewhere.
+  if (!ownConstraints.has(shape)) {
+    const { properties, items, required, additionalProperties, oneOf, anyOf, allOf, not, ...own } = shape;
+    ownConstraints.set(shape, own);
   }
-  if (typeof value === "string") {
-    const length = [...value].length;
-    if (typeof shape.minLength === "number" && length < shape.minLength) {
-      return `is ${length} characters, shorter than the spec's minimum length of ${shape.minLength}`;
-    }
-    if (typeof shape.maxLength === "number" && length > shape.maxLength) {
-      return `is ${length} characters, longer than the spec's maximum length of ${shape.maxLength}`;
-    }
-    if (shape.format && value !== "" && !formatValid(value, shape.format)) {
-      return `is '${value}', which is not a valid ${shape.format}`;
-    }
-    const pattern = compilePattern(shape.pattern);
-    if (pattern && !pattern.test(value)) {
-      return `is '${value}', which does not match the spec's pattern ${shape.pattern}`;
-    }
-  }
-  if (Array.isArray(value)) {
-    if (typeof shape.minItems === "number" && value.length < shape.minItems) {
-      return `has ${value.length} items, fewer than the spec's minimum of ${shape.minItems}`;
-    }
-    if (typeof shape.maxItems === "number" && value.length > shape.maxItems) {
-      return `has ${value.length} items, more than the spec's maximum of ${shape.maxItems}`;
-    }
-  }
-  return null;
+  return valueProblem(spec, value, ownConstraints.get(shape));
 }
 
 // Problems with a JSON example against a schema, at every depth, as
-// messages. kind is "request", "response" or "error response": requests may
-// not send readOnly fields and responses may not show writeOnly ones. For
-// oneOf/anyOf the example must fit one option on its own.
-export function valueProblems(spec, value, schemas, kind, label = "", depth = 0) {
-  if (depth >= MAX_EXAMPLE_DEPTH || value === undefined) {
-    return [];
-  }
-  const shapes = [].concat(schemas).flatMap((schema) => expandShapes(spec, schema));
-  if (shapes.length === 0) {
-    return [];
-  }
+// messages, checked by Ajv (see schema-check.mjs). kind is "request",
+// "response" or "error response": requests may not send readOnly fields and
+// responses may not show writeOnly ones. For oneOf/anyOf the example must fit
+// one option on its own.
+export function valueProblems(spec, value, schemas, kind, label = "") {
   let best = null;
-  for (const shape of shapes) {
-    const errors = shapeProblems(spec, value, shape, kind, label, depth);
-    if (errors.length === 0) {
-      return [];
-    }
-    if (!best || errors.length < best.length) {
-      best = errors;
-    }
+  for (const schema of [].concat(schemas).filter(Boolean)) {
+    const problems = schemaProblems(spec, value, schema, kind, label);
+    if (problems.length === 0) return [];
+    if (!best || problems.length < best.length) best = problems;
   }
-  return [...new Set(best)];
-}
-
-function where(kind, label) {
-  return label ? `${kind} example field '${label}'` : `the ${kind} example`;
-}
-
-function shapeProblems(spec, value, shape, kind, label, depth) {
-  if (value === null) {
-    return allowsNull(shape) ? [] : [`${where(kind, label)} is null, but the spec does not allow null${shapeTypes(shape).length ? ` (it says ${shapeTypes(shape).join(" or ")})` : ""}`];
-  }
-  const allowedTypes = shapeTypes(shape).filter((type) => type !== "null");
-  const actual = jsonType(value);
-  if (allowedTypes.length > 0 && !typeFits(actual, allowedTypes)) {
-    return [`${where(kind, label)} is ${/^[aeiou]/.test(actual) ? "an" : "a"} ${actual}, but the spec says ${allowedTypes.join(" or ")}`];
-  }
-  const constraint = constraintProblem(value, shape);
-  if (constraint) {
-    return [`${where(kind, label)} ${constraint}`];
-  }
-  if (Array.isArray(shape.enum) && typeof value !== "object") {
-    return shape.enum.map(String).includes(String(value))
-      ? []
-      : [`${kind} example field '${label}' uses '${value}', which is not one of its allowed values (${shape.enum.join(", ")})`];
-  }
-  if (shape.const !== undefined && typeof value !== "object" && value !== shape.const) {
-    return [`${where(kind, label)} is '${value}', but the spec allows only '${shape.const}'`];
-  }
-  if (Array.isArray(value)) {
-    if (!shape.items) {
-      return [];
-    }
-    // Every item, so a bad value cannot hide past the first few.
-    return value.slice(0, 50).flatMap((item) => valueProblems(spec, item, [shape.items], kind, `${label}[]`, depth + 1));
-  }
-  if (typeof value === "object") {
-    const properties = shape.properties || {};
-    const extraSchema = shape.additionalProperties && typeof shape.additionalProperties === "object" ? shape.additionalProperties : null;
-    const open = Boolean(shape.additionalProperties) || Object.keys(properties).length === 0;
-    if (Object.keys(properties).length === 0 && !extraSchema) {
-      return [];
-    }
-    const errors = [];
-    if (kind === "request" && label) {
-      // Required fields of nested objects; the top level is checked by the caller.
-      for (const key of shape.required || []) {
-        if (!(key in value) && properties[key] && !resolveSchema(spec, properties[key])?.readOnly) {
-          errors.push(`request example field '${label}.${key}' is missing, and the spec requires it`);
-        }
-      }
-    }
-    for (const [key, child] of Object.entries(value)) {
-      const childLabel = label ? `${label}.${key}` : key;
-      if (!(key in properties)) {
-        if (extraSchema) {
-          errors.push(...valueProblems(spec, child, [extraSchema], kind, childLabel, depth + 1));
-        } else if (!open) {
-          errors.push(`${kind} example field '${childLabel}' is not defined`);
-        }
-        continue;
-      }
-      const propertySchema = resolveSchema(spec, properties[key]);
-      if (kind === "request" && propertySchema?.readOnly) {
-        errors.push(`request example sends '${childLabel}', which is readOnly`);
-        continue;
-      }
-      if (kind === "response" && propertySchema?.writeOnly) {
-        errors.push(`response example shows '${childLabel}', which is writeOnly`);
-        continue;
-      }
-      errors.push(...valueProblems(spec, child, [properties[key]], kind, childLabel, depth + 1));
-    }
-    return errors;
-  }
-  return [];
+  return best || [];
 }
 
 // A string that matches a regular expression, built from the pattern itself.
@@ -439,7 +304,7 @@ export function samplePattern(pattern) {
 const formatExamples = {
   date: "2026-01-01",
   "date-time": "2026-01-01T00:00:00Z",
-  time: "12:00:00",
+  time: "12:00:00Z",
   email: "user@example.com",
   "idn-email": "user@example.com",
   uuid: "3fa85f64-5717-4562-b3fc-2c963f66afa6",
@@ -645,7 +510,7 @@ export function conformValue(spec, value, schema, mode = "any", depth = 0, path 
 
   if (Array.isArray(current)) {
     const items = current.map((item) => conformValue(spec, item, shape.items, mode, depth + 1, `${path}[]`, changes).value);
-    const problem = constraintProblem(items, shape);
+    const problem = constraintProblem(items, shape, spec);
     return problem ? replace(problem.replace(/^has/, "had")) : { value: items, changes };
   }
 
@@ -683,7 +548,7 @@ export function conformValue(spec, value, schema, mode = "any", depth = 0, path 
   if (Array.isArray(shape.enum) && !shape.enum.map(String).includes(String(current))) {
     return replace("is not one of the allowed values");
   }
-  const problem = constraintProblem(current, shape);
+  const problem = constraintProblem(current, shape, spec);
   if (problem) {
     // A date-time given where the schema says date keeps its date.
     if (shape.format === "date" && typeof current === "string" && formatValid(current.slice(0, 10), "date") && /^\d{4}-\d{2}-\d{2}[Tt ]/.test(current)) {

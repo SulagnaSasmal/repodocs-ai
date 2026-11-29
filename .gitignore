@@ -24,3 +24,6 @@ website/repodocs-ai-demoTEMP_MPY_wvf_snd.mp4
 *.pem
 *.key
 .npmrc
+
+# The regression corpus keeps its frozen baselines, generated docs included.
+!tests/corpus/*/baseline-*/generated/

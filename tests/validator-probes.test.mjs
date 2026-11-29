@@ -454,6 +454,7 @@ describe("Apideck CRM API (v1.2.4 release check)", () => {
     ["an anyOf type list cut to one type", createContact, (doc) => doc.replace(/\| custom_fields\[\]\.value \| any of: [^|]*(\\\|[^|]*)*\|/, "| custom_fields[].value | string |"), "is documented as string, but the spec allows"],
     ["a deprecated marker removed", createContact, (doc) => doc.replace("`https://unavatar.io/elon-musk`. Deprecated. Nullable |", "`https://unavatar.io/elon-musk`. Nullable |"), "'image' is deprecated in apideck-crm.yaml, but the doc does not say so"],
     ["the response fence language changed", getContact, (doc) => doc.replace(/(## Response Example[\s\S]*?)```json/, "$1```text"), "the Response Example has no `json` code block"],
+    ["an unquoted URL with & in it, which a shell cuts short", listContacts, (doc) => doc.replace(/curl -X GET "([^"]*)"/, "curl -X GET $1"), "has an unquoted & before"],
     ["the overview naming a header the spec does not use", "api-overview.md", (doc) => doc.replace("API key in header `x-apideck-app-id`", "API key in header `X-App-Key`"), "Authentication names the header 'X-App-Key'"]
   ])("catches %s", async (name, file, edit, expected) => {
     const result = await probe(file, edit);
@@ -477,13 +478,13 @@ describe("Apideck CRM API (v1.2.4 release check)", () => {
     ["an unescaped pipe in a table row", (doc) => doc.replace("| first_name | string | no | The first name of the contact.", "| first_name | string | no | The first | name of the contact."), "cells but its header has 4"],
     ["a table with no separator row", (doc) => doc.replace(/(## Request Body[\s\S]*?\| Field \| Type \| Required \| Description \|\n)\| --- \| --- \| --- \| --- \|\n/, "$1"), "has no separator row"],
     ["a second H1", (doc) => doc.replace("## Summary", "# Another title\n\n## Summary"), "has 2 H1 headings"],
-    ["a reference-style javascript: link", (doc) => doc.replace("## Summary\n", "## Summary\n\nSee [the guide][g].\n\n[g]: javascript:alert(1)\n"), "a javascript:, vbscript: or data: link"],
-    ["an entity-encoded javascript: link", (doc) => doc.replace("## Summary\n", "## Summary\n\n[x](&#106;avascript:alert(1))\n"), "a javascript:, vbscript: or data: link"],
-    ["a javascript: link split by a tab", (doc) => doc.replace("## Summary\n", "## Summary\n\n[x](java\tscript:alert(1))\n"), "a javascript:, vbscript: or data: link"],
-    ["an <object> element", (doc) => doc.replace("## Summary\n", "## Summary\n\n<object data=\"x.swf\"></object>\n"), "<object> or <embed>"],
+    ["a reference-style javascript: link", (doc) => doc.replace("## Summary\n", "## Summary\n\nSee [the guide][g].\n\n[g]: javascript:alert(1)\n"), "a javascript: Markdown link"],
+    ["an entity-encoded javascript: link", (doc) => doc.replace("## Summary\n", "## Summary\n\n[x](&#106;avascript:alert(1))\n"), "a javascript: Markdown link"],
+    ["a javascript: link split by a tab", (doc) => doc.replace("## Summary\n", "## Summary\n\n[x](java\tscript:alert(1))\n"), "a javascript: Markdown link"],
+    ["an <object> element", (doc) => doc.replace("## Summary\n", "## Summary\n\n<object data=\"x.swf\"></object>\n"), "<object>"],
     ["a <form>", (doc) => doc.replace("## Summary\n", "## Summary\n\n<form action=\"https://evil.example\"><input name=k></form>\n"), "<form>"],
-    ["a <meta> refresh", (doc) => doc.replace("## Summary\n", "## Summary\n\n<meta http-equiv=\"refresh\" content=\"0;url=https://evil.example\">\n"), "<meta http-equiv>"],
-    ["a <style> import", (doc) => doc.replace("## Summary\n", "## Summary\n\n<style>@import url(https://evil.example/x.css)</style>\n"), "<style> or <link>"],
+    ["a <meta> refresh", (doc) => doc.replace("## Summary\n", "## Summary\n\n<meta http-equiv=\"refresh\" content=\"0;url=https://evil.example\">\n"), "http-equiv on <meta>"],
+    ["a <style> import", (doc) => doc.replace("## Summary\n", "## Summary\n\n<style>@import url(https://evil.example/x.css)</style>\n"), "<style>"],
     ["a [PLACEHOLDER]", (doc) => doc.replace("## Summary\n", "## Summary\n\n[PLACEHOLDER]\n"), "unresolved placeholder content detected ([PLACEHOLDER])"],
     ["a lowercase todo:", (doc) => doc.replace("## Summary\n", "## Summary\n\ntodo: check this\n"), "unresolved placeholder content detected (todo:)"]
   ])("the quality check catches %s", async (name, edit, expected) => {

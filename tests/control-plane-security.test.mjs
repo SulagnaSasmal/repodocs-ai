@@ -133,66 +133,16 @@ describe.skipIf(!redisAvailable)("control plane security", () => {
     expect(`${result.stdout}${result.stderr}`).toMatch(/placeholder|at least 24 characters|guessable/);
   });
 
-  describe("with no bootstrap key", () => {
-    let server;
-    beforeAll(async () => {
-      await flushRedis();
-      server = await startServer({});
+  it("refuses to start with no key, even for requests from this machine", async () => {
+    await flushRedis();
+    const result = spawnSync(process.execPath, [serverScript], {
+      cwd: repoRoot,
+      env: { ...process.env, REDIS_URL: redisUrl, REPODOCS_CONTROL_PLANE_PORT: String(freePort()), REPODOCS_CONTROL_PLANE_BOOTSTRAP_KEY: "" },
+      encoding: "utf8",
+      timeout: 15000
     });
-    afterAll(() => stop(server.child));
-
-    it("still serves requests from this machine, for local development", async () => {
-      const response = await fetch(`http://127.0.0.1:${server.port}/jobs`);
-      expect(response.status).toBe(200);
-    });
-
-    it("refuses a cross-site request from a web page, even from this machine", async () => {
-      // What a malicious page can send without a CORS preflight: text/plain with its own Origin.
-      const fromPage = await fetch(`http://127.0.0.1:${server.port}/users`, {
-        method: "POST",
-        headers: { "Content-Type": "text/plain", Origin: "https://evil.example" },
-        body: JSON.stringify({ username: "mallory", role: "admin" })
-      });
-      expect(fromPage.status).toBe(403);
-      await fromPage.arrayBuffer();
-      const plainText = await fetch(`http://127.0.0.1:${server.port}/users`, {
-        method: "POST",
-        headers: { "Content-Type": "text/plain" },
-        body: JSON.stringify({ username: "mallory", role: "admin" })
-      });
-      expect(plainText.status).toBe(415);
-      await plainText.arrayBuffer();
-    });
-
-    it("refuses a Host that is not this machine, so DNS rebinding cannot read the API", async () => {
-      const { request } = await import("node:http");
-      const status = await new Promise((resolve, reject) => {
-        const req = request({ host: "127.0.0.1", port: server.port, path: "/jobs", headers: { Host: "rebind.evil.example" } }, (res) => {
-          res.resume();
-          resolve(res.statusCode);
-        });
-        req.on("error", reject);
-        req.end();
-      });
-      expect(status).toBe(421);
-    });
-
-    it("does not treat a request forwarded by a local proxy as local", async () => {
-      const response = await fetch(`http://127.0.0.1:${server.port}/jobs`, { headers: { "X-Forwarded-For": "203.0.113.9" } });
-      expect(response.status).toBe(503);
-      await response.arrayBuffer();
-    });
-
-    it.skipIf(!networkAddress)("refuses requests from other machines instead of letting them create an admin", async () => {
-      const response = await fetch(`http://${networkAddress}:${server.port}/users`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ username: "mallory", role: "admin" })
-      });
-      // Refused either for the Host it names (421) or for coming from the network (503).
-      expect([421, 503]).toContain(response.status);
-      await response.arrayBuffer();
-    });
+    expect(result.status).not.toBe(0);
+    expect(`${result.stdout}${result.stderr}`).toContain("No API key is configured");
   });
 
   describe("with a bootstrap key", () => {
@@ -339,7 +289,7 @@ describe.skipIf(!redisAvailable)("control plane security", () => {
     });
   });
 
-  it("refuses to trust a proxy when no key is configured", async () => {
+  it("refuses to start behind a proxy when no key is configured", async () => {
     await flushRedis();
     const result = spawnSync(process.execPath, [serverScript], {
       cwd: repoRoot,
@@ -348,7 +298,7 @@ describe.skipIf(!redisAvailable)("control plane security", () => {
       timeout: 10000
     });
     expect(result.status).not.toBe(0);
-    expect(`${result.stdout}${result.stderr}`).toContain("REPODOCS_TRUST_PROXY=1 is set but no key is configured");
+    expect(`${result.stdout}${result.stderr}`).toContain("No API key is configured");
   });
 
   describe("user state under concurrent requests (v1.2.6 retest)", () => {

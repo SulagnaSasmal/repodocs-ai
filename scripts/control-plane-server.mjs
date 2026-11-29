@@ -573,16 +573,6 @@ class HttpError extends Error {
   }
 }
 
-function isLoopback(request) {
-  // A request forwarded by a proxy on this machine is not local, whatever
-  // the socket says: it came from somewhere else.
-  if (["x-forwarded-for", "forwarded", "x-real-ip", "x-forwarded-host", "x-forwarded-proto", "via"].some((name) => request.headers[name])) {
-    return false;
-  }
-  const address = request.socket.remoteAddress || "";
-  return address === "127.0.0.1" || address === "::1" || address === "::ffff:127.0.0.1";
-}
-
 // Behind a load balancer or reverse proxy, set REPODOCS_TRUST_PROXY=1 so
 // limits apply per client, using the address the proxy appends last to
 // X-Forwarded-For. Without it, the socket address is used.
@@ -688,14 +678,11 @@ async function requireAuth(request, response) {
   }
 
   if (!(await getAuthEnabled())) {
-    // No keys exist yet. Only this machine may use the API until a bootstrap
-    // key is set; otherwise anyone who can reach the port could make
-    // themselves admin.
-    if (isLoopback(request)) {
-      return { user: null, key: null };
-    }
+    // Start-up refuses to run without a key, and the last admin key cannot
+    // be revoked, so this is only reached if the users were removed from
+    // Redis behind the server's back. Refuse everything.
     sendJson(response, 503, {
-      error: "Authentication is not configured. Set REPODOCS_CONTROL_PLANE_BOOTSTRAP_KEY and restart; until then only requests from this machine are accepted."
+      error: "No API key is configured. Set REPODOCS_CONTROL_PLANE_BOOTSTRAP_KEY and restart the control plane."
     });
     return null;
   }
@@ -713,11 +700,7 @@ async function requireAuth(request, response) {
 }
 
 function requireAdmin(principal, response) {
-  if (!principal?.user) {
-    return true;
-  }
-
-  if (principal.user.role === "admin") {
+  if (principal?.user?.role === "admin") {
     return true;
   }
 
@@ -784,11 +767,9 @@ function principalMayRun(principal, jobName) {
   return seesEverything(principal) || scopeAllows(principal.user.service_scope, jobName);
 }
 
-// What a principal may see. Admins, and local development with no keys,
-// see everything; operators see their own runs and the artifacts of jobs
-// their scope allows.
+// What a principal may see: admins see every run, other users their own.
 function seesEverything(principal) {
-  return !principal?.user || principal.user.role === "admin";
+  return principal?.user?.role === "admin";
 }
 
 function visibleRuns(principal, runs) {
@@ -1355,11 +1336,11 @@ const stateReady = (async () => {
   await blockingRedis.connect();
   await migrateFileStateToRedisIfNeeded();
   await bootstrapAdminIfNeeded();
-  // With no users, every request over loopback is trusted. A reverse proxy on
-  // this machine also connects over loopback, and one that adds no forwarding
-  // headers cannot be told apart, so a proxied setup must have a key.
-  if (TRUST_PROXY && !(await getAuthEnabled())) {
-    throw new Error("REPODOCS_TRUST_PROXY=1 is set but no key is configured. Behind a proxy every request would look local. Set REPODOCS_CONTROL_PLANE_BOOTSTRAP_KEY.");
+  // Every request needs a key. There is no keyless mode, not even for this
+  // machine: a reverse proxy, a container port mapping or a DNS-rebinding page
+  // can all make a remote caller look local, so "local" is not a credential.
+  if (!(await getAuthEnabled())) {
+    throw new Error("No API key is configured. Set REPODOCS_CONTROL_PLANE_BOOTSTRAP_KEY to a random value (for example `openssl rand -hex 24`) and start the control plane again; it creates the first admin with that key.");
   }
   workerLoopDone = startWorkerLoop().catch((error) => {
     log("error", "failed to start control-plane worker loop", { error: error.message });
@@ -1394,16 +1375,6 @@ const server = http.createServer(async (request, response) => {
     }
     if (changesState && Number(request.headers["content-length"] || 0) > 0 && !/^application\/json\b/i.test(String(request.headers["content-type"] || ""))) {
       return sendJson(response, 415, { error: "Request bodies must be JSON (Content-Type: application/json)" });
-    }
-
-    // With no key configured, only this machine is trusted, so the Host must
-    // name this machine too; otherwise a site that rebinds its DNS name to
-    // 127.0.0.1 could read the API from a browser.
-    if (!(await getAuthEnabled()) && url.pathname !== "/health") {
-      const hostName = String(request.headers.host || "").replace(/:\d+$/, "").replace(/^\[|\]$/g, "").toLowerCase();
-      if (!["localhost", "127.0.0.1", "::1"].includes(hostName)) {
-        return sendJson(response, 421, { error: "With no key configured, use http://localhost or http://127.0.0.1 to reach the control plane" });
-      }
     }
 
     if (url.pathname !== "/health" && (await overLimit(request, "requests", RATE_LIMIT_MAX_REQUESTS))) {

@@ -4,7 +4,8 @@ import { fileURLToPath } from "node:url";
 import * as yaml from "js-yaml";
 import { assertPathsExist, displayPath, exitWithTargetError, parseTargets } from "./lib/cli-targets.mjs";
 import { constraintProblem, expandShapes as expandSharedShapes, jsonType as sharedJsonType, resolveSchema as resolveSharedSchema, valueProblems } from "./lib/schema-values.mjs";
-import { fencedBlocks, withoutFences } from "./lib/markdown-blocks.mjs";
+import { parse as parseShell } from "shell-quote";
+import { countSections, fencedCode, inlineCode, inlineCodeSpans, proseOnly, sectionRange, sectionText as markdownSection, tables as markdownTables, withoutFencedCode } from "./lib/markdown-doc.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -102,7 +103,7 @@ function extractOperation(content) {
 // Fenced code blocks in a piece of text. A fence of three or more backticks is
 // closed by a fence at least as long, so content with ``` inside stays whole.
 function codeBlocks(text) {
-  return fencedBlocks(text).map((block) => ({ lang: block.lang, body: block.body }));
+  return fencedCode(text).map((block) => ({ lang: block.lang, body: block.body }));
 }
 
 // curl commands in a piece of text, each with its continuation lines. A
@@ -333,9 +334,14 @@ function collectDefinedParameterNames(pathItem, operation, spec) {
 // Cells of one table row. Hand-written tables often wrap the name, type and
 // Required cells in backticks (`status`); those are read without them.
 function splitRow(line) {
-  return line
-    .split(/(?<!\\)\|/)
-    .slice(1, -1)
+  return normaliseCells(line.split(/(?<!\\)\|/).slice(1, -1));
+}
+
+// Cells as the checks compare them: trimmed, the code span around a name,
+// type or Required value removed, Required synonyms read as yes or no, and
+// HTML entities decoded.
+function normaliseCells(cells) {
+  return cells
     .map((cell) => cell.trim())
     .map((cell, index) => (index < 3 ? cell.replace(/^`([^`]*)`$/, "$1") : cell))
     // The Required column: required/optional and true/false mean yes/no.
@@ -349,42 +355,18 @@ function splitRow(line) {
 // block (consecutive lines around a --- separator) get them back, so every
 // reader sees the same cells.
 function normalizeTables(text) {
-  const lines = String(text).split(/\r?\n/);
-  const separator = (line) => /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)+\|?\s*$/.test(line);
-  const blocks = [];
-  lines.forEach((line, index) => {
-    if (!separator(line)) return;
-    let start = index - 1;
-    while (start > 0 && lines[start - 1].trim() !== "" && /(?<!\\)\|/.test(lines[start - 1])) start -= 1;
-    let end = index + 1;
-    while (end < lines.length && lines[end].trim() !== "" && /(?<!\\)\|/.test(lines[end])) end += 1;
-    blocks.push([Math.max(start, 0), end]);
-  });
-  for (const [start, end] of blocks) {
-    for (let index = start; index < end; index += 1) {
-      let line = lines[index].trim();
-      if (!line.startsWith("|")) line = `| ${line}`;
-      if (!/(?<!\\)\|$/.test(line)) line = `${line} |`;
-      lines[index] = line;
-    }
-  }
-  return lines.join("\n");
+  return String(text);
 }
 
 function tableRows(content, heading, minCells = 3) {
-  const found = new RegExp(`(^|\\n)## ${heading.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\r?\\n`).exec(content);
-  if (!found) {
+  const section = sectionText(content, heading);
+  if (section === null) {
     return [];
   }
-  const start = found.index + found[1].length;
-  const next = content.indexOf("\n## ", start + 3);
-  const body = normalizeTables(content.slice(start, next === -1 ? undefined : next));
-  // Header rows are the ones directly above a | --- | separator line.
-  const lines = body.split(/\r?\n/).map((line) => line.trim());
-  const isSeparator = (line) => /^\|\s*:?-{3}/.test(line);
-  return lines
-    .filter((line, index) => line.startsWith("|") && !isSeparator(line) && !isSeparator(lines[index + 1] || ""))
-    .map((line) => splitRow(line))
+  // Rows of every GFM table in the section, header rows left out.
+  return markdownTables(section)
+    .flatMap((table) => table.rows)
+    .map((cells) => normaliseCells(cells))
     .filter((cells) => cells.length >= minCells && cells[0] && cells[0] !== "None");
 }
 
@@ -402,8 +384,8 @@ function checkJsonValue(spec, value, schema, label, kind, depth = 0) {
 
 
 // A value outside the schema's range, length or format.
-function valueConstraintError(value, shape) {
-  return constraintProblem(value, shape);
+function valueConstraintError(spec, value, shape) {
+  return constraintProblem(value, shape, spec);
 }
 
 // Required fields an example leaves out, at every depth, for schemas with a
@@ -431,24 +413,48 @@ function missingRequiredFields(spec, value, schema, label = "", depth = 0) {
 // The header cells of the first table under a "## <heading>" section.
 function sectionTableHeader(content, heading) {
   const section = sectionText(content, heading);
-  const line = (section || "").split(/\r?\n/).find((candidate) => /^\s*\|.*\|\s*$/.test(candidate));
-  return line ? line.trim().replace(/^\||\|$/g, "").split("|").map((cell) => cell.trim()) : null;
+  const [first] = markdownTables(section || "");
+  return first ? first.header.map((cell) => cell.trim()) : null;
+}
+
+// The words of a shell command the way a POSIX shell splits them, from
+// shell-quote's tokenizer: quotes, backslash escapes and joined pieces
+// ("abc"'!'"def") are handled, and the command ends where the shell would end
+// it (a pipe, ;, &&, an unquoted &, a redirect or a comment). Variables stay
+// as written ("$BASE_URL/payments"), since the doc cannot know their values.
+// An unquoted * or ? in a word (a glob) is kept as the text it was.
+function curlWords(text) {
+  const joined = String(text).replace(/\\\r?\n[ \t]*/g, " ");
+  const words = [];
+  const tokens = parseShell(joined, (name) => `$${name}`);
+  for (const [index, token] of tokens.entries()) {
+    if (typeof token === "string") {
+      words.push(token);
+    } else if (token.op === "glob") {
+      words.push(token.pattern);
+    } else {
+      // An operator or a comment ends the curl command. A lone & followed by
+      // more words is almost always an unquoted URL: the shell runs curl in
+      // the background with the URL cut at the &, then runs the rest.
+      if (token.op === "&" && typeof tokens[index + 1] === "string") {
+        words.cutAt = { op: "&", next: tokens[index + 1] };
+      }
+      break;
+    }
+  }
+  return words;
+}
+
+// A curl command a shell would cut short, as a message, or null.
+function shellCutProblem(command) {
+  const cut = curlWords(command).cutAt;
+  if (!cut) return null;
+  return `has an unquoted & before '${cut.next.slice(0, 40)}'; a shell ends the command there and sends nothing after it, so put the URL in quotes`;
 }
 
 // What a curl command sends: method, headers, cookies, body, Basic auth.
 function parseCurl(text) {
-  const joined = String(text).replace(/\\\n\s*/g, " ");
-  const tokens = [];
-  // A shell word can join quoted and unquoted pieces: "abc"'!'"def".
-  const word = /(?:"(?:[^"\\]|\\.)*"|'[^']*'|[^\s"']+)+/g;
-  const piece = /"((?:[^"\\]|\\.)*)"|'([^']*)'|([^\s"']+)/g;
-  for (const match of joined.match(word) || []) {
-    let text = "";
-    for (const part of match.matchAll(piece)) {
-      text += part[1] !== undefined ? part[1].replace(/\\(.)/g, "$1") : part[2] !== undefined ? part[2] : part[3];
-    }
-    tokens.push(text);
-  }
+  const tokens = curlWords(text);
   const result = { method: null, rawMethod: null, url: null, get: false, headers: new Map(), headerNames: new Map(), cookies: new Set(), cookiePairs: [], hasBody: false, multipart: false, basicAuth: false, formFields: [], dataPairs: [], dataArgs: [] };
   const addCookies = (text) => text.split(";").map((pair) => pair.trim()).filter(Boolean).forEach((pair) => {
     const separator = pair.indexOf("=");
@@ -645,27 +651,19 @@ function constraintNoteProblems(spec, schema, description, label, ownerDescripti
 // Request Body table rows with the option each belongs to: from a
 // "### Option N" heading, or an "Option N of M" label in the description.
 function requestBodyRowsWithOption(content) {
-  const section = normalizeTables(sectionText(content, "Request Body") || "");
+  const section = sectionText(content, "Request Body") || "";
   const rows = [];
-  let headingOption = "";
-  const lines = section.split(/\r?\n/).map((line) => line.trim());
-  const isSeparator = (line) => /^\|\s*:?-{3}/.test(line);
-  lines.forEach((line, index) => {
-    const heading = line.match(/^### Option (\d+)/);
-    if (heading) {
-      headingOption = heading[1];
-      return;
+  for (const table of markdownTables(section)) {
+    const headingOption = String(table.heading || "").match(/^Option (\d+)/)?.[1] || "";
+    for (const raw of table.rows) {
+      const cells = normaliseCells(raw);
+      if (cells.length < 3 || !cells[0] || cells[0] === "None") {
+        continue;
+      }
+      const label = (cells[3] || "").match(/^Option (\d+) of \d+/)?.[1] || "";
+      rows.push({ cells, option: `${headingOption}/${label}` });
     }
-    if (!line.startsWith("|") || isSeparator(line) || isSeparator(lines[index + 1] || "")) {
-      return;
-    }
-    const cells = splitRow(line);
-    if (cells.length < 3 || !cells[0] || cells[0] === "None") {
-      return;
-    }
-    const label = (cells[3] || "").match(/^Option (\d+) of \d+/)?.[1] || "";
-    rows.push({ cells, option: `${headingOption}/${label}` });
-  });
+  }
   return rows;
 }
 
@@ -690,7 +688,7 @@ function parameterValueProblem(spec, parameter, value) {
   if (typed === undefined) {
     return `uses '${value}', which is not a valid ${type}`;
   }
-  return type === "array" || type === "object" ? null : valueConstraintError(typed, schema);
+  return type === "array" || type === "object" ? null : valueConstraintError(spec, typed, schema);
 }
 
 function basicType(spec, schema) {
@@ -770,15 +768,9 @@ function findBestSpecOperation(specs, route, method, requestJson, responseJson, 
 }
 
 function sectionText(content, heading) {
-  // "## Heading" at the start of a line, so a "##### Heading" inside copied
-  // spec prose is not taken for the section.
-  const found = new RegExp(`(^|\\n)## ${heading.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`).exec(content);
-  if (!found) {
-    return null;
-  }
-  const start = found.index + found[1].length;
-  const next = content.indexOf("\n## ", start + 3);
-  return content.slice(start, next === -1 ? undefined : next);
+  // From the Markdown syntax tree: a level-two heading with exactly this
+  // text, up to the next level-one or level-two heading.
+  return markdownSection(content, heading);
 }
 
 function securityRequirementsOf(spec, operation) {
@@ -960,7 +952,7 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
   const successSchema = jsonSchemaOf(successResponse(spec, operation)?.content);
   // Each section once: a second "## Response Example" would hide the real one.
   for (const heading of ["Endpoint", "Request Example", "Response Example", "Request Body", "Error Codes"]) {
-    const count = (content.match(new RegExp(`^## ${heading}\\s*$`, "gm")) || []).length;
+    const count = countSections(content, heading);
     if (count > 1) {
       add(`has ${count} "## ${heading}" sections; only one is allowed`);
     }
@@ -977,7 +969,7 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
       add(`a second JSON block in the Response Example is not valid JSON`);
     }
   }
-  const responseProse = withoutFences(sectionText(content, "Response Example") || "");
+  const responseProse = withoutFencedCode(sectionText(content, "Response Example") || "");
   if (successSchema && /^(?: {4}|\t)[{[]/m.test(responseProse)) {
     add(`the Response Example has an indented code block, which is not compared; put the example in a \`\`\`json block`);
   }
@@ -1255,8 +1247,7 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
 
   // curl calls elsewhere in the doc (an "Additional examples" section, say)
   // must at least call a path and method the spec defines.
-  const outsideRequestExample = sectionText(content, "Request Example") === null ? content : content.replace(sectionText(content, "Request Example"), "");
-  guideCurlErrors(outsideRequestExample, relativePath, [{ filePath: match.filePath, spec }]).forEach((message) => errors.push(message));
+  guideCurlErrors(content, relativePath, [{ filePath: match.filePath, spec }], "Request Example").forEach((message) => errors.push(message));
 
   // Credentials the request example sends, against the operation's security.
   const curlText = requestCurl(content);
@@ -1264,6 +1255,10 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
   const curlCount = allRequestCurls.length;
   if (sectionText(content, "Request Example") && curlCount === 0) {
     warn(`the Request Example has no curl command, so the request was not compared with ${specName}`);
+  }
+  for (const [position, command] of allRequestCurls.entries()) {
+    const cut = shellCutProblem(command);
+    if (cut) add(`${curlCount > 1 ? `curl command ${position + 1} in ` : ""}the Request Example ${cut}`);
   }
   // Every curl in the Request Example calls this operation; the first is
   // compared in full, the others by method and path.
@@ -1531,7 +1526,7 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
           add(`query parameter '${name}' uses '${single}', which is not a valid ${itemSchema.type}`);
           continue;
         }
-        const constraint = valueConstraintError(typed, itemSchema);
+        const constraint = valueConstraintError(spec, typed, itemSchema);
         if (constraint) {
           add(`query parameter '${name}' ${constraint}`);
         }
@@ -1600,10 +1595,17 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
 
 // curl calls in a doc that is not an endpoint doc (an overview or a guide): a call to a
 // spec server must use a path and method that server's spec defines.
-function guideCurlErrors(content, relativePath, specs) {
+// skipSection: a section whose code is checked elsewhere (an endpoint doc's
+// Request Example), left out by position rather than by cutting the text.
+function guideCurlErrors(content, relativePath, specs, skipSection = null) {
   const errors = [];
-  for (const block of codeBlocks(content)) {
+  const skip = skipSection ? sectionRange(content, skipSection) : null;
+  const outsideSkip = (start) => !skip || start < skip[0] || start >= skip[1];
+  const blocksHere = fencedCode(content).filter((block) => outsideSkip(block.start));
+  for (const block of blocksHere) {
     for (const command of curlCommands(block.body)) {
+      const cut = shellCutProblem(command);
+      if (cut) errors.push(`${relativePath}: the curl command '${command.split("\n")[0].slice(0, 60)}' ${cut}`);
       const curl = parseCurl(command);
       const method = (curl.method || (curl.hasBody ? "POST" : "GET")).toLowerCase();
       for (const { filePath, spec } of specs) {
@@ -1649,9 +1651,9 @@ function guideCurlErrors(content, relativePath, specs) {
   // Only code that makes calls: a URL inside a JSON or YAML example is data
   // (a "next" link, say). curl commands were checked above, so they are cut out.
   const withoutCurl = (text) => curlCommands(text).reduce((rest, command) => rest.replace(command, ""), text);
-  const callingCode = codeBlocks(content).filter((block) => !/^(json|jsonc|yaml|yml|xml|csv|text|txt|)$/.test(block.lang));
-  const inlineCode = [...withoutFences(content).matchAll(/`([^`\n]+)`/g)].map((found) => found[1]);
-  const codeText = [...callingCode.map((block) => withoutCurl(block.body)), ...inlineCode].join("\n");
+  const callingCode = blocksHere.filter((block) => !/^(json|jsonc|yaml|yml|xml|csv|text|txt|)$/.test(block.lang));
+  const inlineSpans = inlineCode(content).filter((span) => outsideSkip(span.start)).map((span) => span.value);
+  const codeText = [...callingCode.map((block) => withoutCurl(block.body)), ...inlineSpans].join("\n");
   // The method, where the code says it: requests.delete(url), axios.post(url), wget (GET).
   const methodFor = new Map();
   for (const [, verb, called] of codeText.matchAll(/\b(?:requests|axios|httpx|session|client|http)\.(get|post|put|patch|delete)\(\s*f?["'`](https?:\/\/[^"'`]+)["'`]/gi)) {
@@ -1678,7 +1680,7 @@ function guideCurlErrors(content, relativePath, specs) {
   }
   // "GET /v3/payout/{id}" in prose: an endpoint the spec should have. A
   // warning, since prose may name another API.
-  const prose = withoutFences(content.replace(/^---\n[\s\S]*?\n---\n/, ""));
+  const prose = withoutFencedCode(content).replace(/^---\n[\s\S]*?\n---\n/, "");
   for (const [, verb, named] of prose.matchAll(/\b(GET|POST|PUT|PATCH|DELETE)\s+`?(\/[A-Za-z0-9_\-./{}]+)`?/g)) {
     const route = named.replace(/[.,;:]+$/, "");
     // Only paths that look like this API's: the same first segment, or one

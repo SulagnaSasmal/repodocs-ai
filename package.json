@@ -1,15 +1,17 @@
 {
   "name": "repodocs-ai",
-  "version": "1.2.7",
+  "version": "2.0.0",
   "description": "AI-prompt-powered docs-as-code documentation system for SaaS API teams",
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": ">=22.12"
   },
   "scripts": {
     "bootstrap:docs-repo": "node scripts/bootstrap-docs-repo.mjs",
     "lint:markdown": "markdownlint \"**/*.md\" --ignore node_modules --ignore exports",
-    "test": "vitest run",
+    "test": "vitest run --exclude tests/corpus.test.mjs",
+    "test:corpus": "vitest run tests/corpus.test.mjs",
+    "test:all": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",
     "docker:control-plane:build": "docker build -f experimental/deploy/Dockerfile -t repodocs-ai-control-plane .",
@@ -39,17 +41,30 @@
     "coverage:check": "node scripts/detect-undocumented-endpoints.mjs",
     "analytics:aggregate": "node scripts/aggregate-analytics.mjs",
     "version:check": "node scripts/check-template-version.mjs",
+    "check:package": "node scripts/check-package.mjs",
+    "check:release": "node scripts/verify-release.mjs",
     "proof:path": "node scripts/run-proof-path.mjs",
     "validate": "npm run validate:frontmatter && npm run validate:structure && npm run validate:quality && npm run validate:openapi && npm run validate:versions && npm run lint:markdown"
   },
   "devDependencies": {
     "@anthropic-ai/sdk": "^1.14.0",
+    "diff": "^9.0.0",
     "markdownlint-cli": "^0.50.1",
     "redis": "^6.4.0",
     "vitest": "^5.1.2"
   },
   "dependencies": {
-    "js-yaml": "^5.5.0"
+    "ajv": "^8.20.0",
+    "ajv-draft-04": "^1.0.0",
+    "ajv-formats": "^3.0.1",
+    "hast-util-sanitize": "^5.0.2",
+    "html-tag-names": "^2.1.0",
+    "js-yaml": "^5.5.0",
+    "mdast-util-from-markdown": "^2.1.0",
+    "mdast-util-gfm-table": "^2.0.1",
+    "micromark-extension-gfm-table": "^2.1.2",
+    "parse5": "^8.1.1",
+    "shell-quote": "^1.12.0"
   },
   "bin": {
     "repodocs-ai": "bin/repodocs.mjs"

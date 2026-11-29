@@ -235,7 +235,7 @@ describe("generate-openapi-docs with a hostile spec", () => {
     await fs.writeFile(path.join(handWritten, "page.md"), "---\ntitle: \"x\"\n---\n# Page\n\n<img src=x onerror=alert(1)>\n\n[a](javascript:alert(1))\n\nThe tag `<script>` is fine in code.\n", "utf8");
     const result = await execFileAsync(process.execPath, [path.join(repoRoot, "scripts", "validate-doc-quality.mjs"), handWritten]).catch((error) => error);
     expect(result.code).toBe(1);
-    expect(result.stderr).toContain("unsafe HTML that would run script on a docs site: an inline event handler (on...=), a javascript:, vbscript: or data: link");
+    expect(result.stderr).toContain("unsafe HTML that would run script on a docs site: an inline event handler (onerror on <img>), a javascript: Markdown link");
   });
 });
 
