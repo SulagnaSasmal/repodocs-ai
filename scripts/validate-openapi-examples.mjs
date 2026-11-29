@@ -402,8 +402,8 @@ function checkJsonValue(spec, value, schema, label, kind, depth = 0) {
 
 
 // A value outside the schema's range, length or format.
-function valueConstraintError(value, shape) {
-  return constraintProblem(value, shape);
+function valueConstraintError(spec, value, shape) {
+  return constraintProblem(value, shape, spec);
 }
 
 // Required fields an example leaves out, at every depth, for schemas with a
@@ -690,7 +690,7 @@ function parameterValueProblem(spec, parameter, value) {
   if (typed === undefined) {
     return `uses '${value}', which is not a valid ${type}`;
   }
-  return type === "array" || type === "object" ? null : valueConstraintError(typed, schema);
+  return type === "array" || type === "object" ? null : valueConstraintError(spec, typed, schema);
 }
 
 function basicType(spec, schema) {
@@ -1531,7 +1531,7 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
           add(`query parameter '${name}' uses '${single}', which is not a valid ${itemSchema.type}`);
           continue;
         }
-        const constraint = valueConstraintError(typed, itemSchema);
+        const constraint = valueConstraintError(spec, typed, itemSchema);
         if (constraint) {
           add(`query parameter '${name}' ${constraint}`);
         }
