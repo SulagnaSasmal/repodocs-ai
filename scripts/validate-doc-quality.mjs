@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertPathsExist, displayPath, exitWithTargetError, parseTargets } from "./lib/cli-targets.mjs";
-import { fencedBlocks, withoutFences } from "./lib/markdown-blocks.mjs";
+import { brokenTables, fencedCode, headingLikeParagraphs, headings, htmlNodes, indentedCode, lineOf, proseOnly, tables } from "./lib/markdown-doc.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -71,78 +71,90 @@ function scriptLinks(prose) {
 // Markdown mistakes that change what renders: an unclosed code fence (the
 // rest of the page becomes code), more than one H1, and table rows that do
 // not match their header.
+// Markdown that renders differently from how it reads, found in the syntax
+// tree a CommonMark + GFM parser builds (the way a docs site reads it).
 function markdownProblems(content) {
   const problems = [];
-  const body = content.replace(/^---\n[\s\S]*?\n---\n/, "");
-  const lines = body.split(/\r?\n/);
-  let openFence = null;
-  let openLine = 0;
-  let h1Count = 0;
-  let table = null;
-  lines.forEach((line, index) => {
-    const fence = line.match(/^(`{3,}|~{3,})/);
-    if (openFence) {
-      if (fence && fence[1][0] === openFence[0] && fence[1].length >= openFence.length && /^(`{3,}|~{3,})\s*$/.test(line)) {
-        openFence = null;
-      } else if (fence && fence[1][0] === openFence[0] && fence[1].length >= openFence.length && /^(`{3,}|~{3,})[A-Za-z]/.test(line)) {
-        // "```json" inside an open block is text, so the block above was
-        // probably never closed and everything since renders as code.
-        problems.push(`line ${index + 1} opens a code block inside the one opened on line ${openLine}; that block is probably missing its closing fence`);
+  for (const block of fencedCode(content)) {
+    const line = lineOf(content, block.start);
+    if (!block.closed) {
+      problems.push(`the code fence opened on line ${line} is never closed, so the rest of the page renders as code`);
+    }
+    // "```json" inside an open block is text, so the block above was probably
+    // never closed and everything since renders as code.
+    block.body.split("\n").forEach((bodyLine, index) => {
+      const inner = /^(`{3,}|~{3,})[A-Za-z]/.exec(bodyLine);
+      if (inner && inner[1][0] === block.fence[0] && inner[1].length >= block.fence.length) {
+        problems.push(`line ${line + index + 1} opens a code block inside the one opened on line ${line}; that block is probably missing its closing fence`);
       }
-      return;
-    }
-    if (fence) {
-      openFence = fence[1];
-      openLine = index + 1;
-      table = null;
-      return;
-    }
-    if (/^#\s/.test(line) || (/^=+\s*$/.test(line) && index > 0 && /\S/.test(lines[index - 1]) && !/^\s*\|/.test(lines[index - 1]))) {
-      h1Count += 1; // ATX "# Title" or setext "Title" underlined with ===
-    }
-    if (/^#{1,6}[A-Za-z]/.test(line)) {
-      problems.push(`line ${index + 1} ("${line.slice(0, 30)}") needs a space after the #, or it renders as text`);
-    }
-    if (/^ {4,}#{1,6}\s/.test(line) && (index === 0 || !/\S/.test(lines[index - 1]))) {
-      problems.push(`line ${index + 1} is a heading indented four spaces, which renders as a code block`);
-    }
-    if (!/^\s*\|.*\|\s*$/.test(line)) {
-      table = null;
-      return;
-    }
-    const cells = line.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).length;
-    if (!table) {
-      table = { cells, header: line.trim(), checkedSeparator: false };
-      return;
-    }
-    if (!table.checkedSeparator) {
-      table.checkedSeparator = true;
-      if (!/^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(line)) {
-        problems.push(`the table starting "${table.header.slice(0, 40)}" has no separator row (| --- |) under its header, so it renders as plain text`);
-        table.broken = true;
-      } else if (cells !== table.cells) {
-        problems.push(`the table starting "${table.header.slice(0, 40)}" has ${table.cells} header cells but ${cells} in its separator row, so it renders as plain text`);
-        table.broken = true;
-      }
-      return;
-    }
-    if (!table.broken && cells !== table.cells) {
-      problems.push(`table row ${index + 1} has ${cells} cells but its header has ${table.cells}; an unescaped "|" or a missing cell breaks the row`);
-    }
-  });
-  if (openFence) {
-    problems.push(`the code fence opened on line ${openLine} is never closed, so the rest of the page renders as code`);
+    });
   }
-  // An HTML comment left open hides everything after it.
-  const outsideCode = withoutFences(body).replace(/`+[^`\n]*?`+/g, "");
-  const lastOpen = outsideCode.lastIndexOf("<!--");
-  if (lastOpen !== -1 && outsideCode.indexOf("-->", lastOpen) === -1) {
-    problems.push(`an HTML comment (<!--) is never closed, so the rest of the page does not render`);
-  }
+  const h1Count = headings(content).filter((heading) => heading.depth === 1).length;
   if (h1Count > 1) {
     problems.push(`has ${h1Count} H1 headings; a page should have one`);
   }
+  for (const paragraph of headingLikeParagraphs(content)) {
+    problems.push(`line ${lineOf(content, paragraph.start)} ("${paragraph.raw.slice(0, 30)}") needs a space after the #, or it renders as text`);
+  }
+  for (const block of indentedCode(content)) {
+    if (/^#{1,6}\s/.test(block.body)) {
+      problems.push(`line ${lineOf(content, block.start)} is a heading indented four spaces, which renders as a code block`);
+    }
+  }
+  // Tables GFM did not accept, which render as plain text.
+  for (const broken of brokenTables(content)) {
+    const lines = broken.raw.split("\n");
+    const header = lines[0].trim();
+    const count = (line) => line.trim().replace(/^\||\|$/g, "").split(/(?<!\\)\|/).length;
+    const separator = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/.test(lines[1] || "");
+    problems.push(separator
+      ? `the table starting "${header.slice(0, 40)}" has ${count(lines[0])} header cells but ${count(lines[1])} in its separator row, so it renders as plain text`
+      : `the table starting "${header.slice(0, 40)}" has no separator row (| --- |) under its header, so it renders as plain text`);
+  }
+  // GFM renders a row with or without the outer pipes, but the docs
+  // repository's CI runs markdownlint, whose MD055 rule fails a table that
+  // mixes the two styles.
+  for (const table of tables(content)) {
+    const leading = (line) => /^\s*\|/.test(line);
+    const trailing = (line) => /\|\s*$/.test(line);
+    const [header = "", ...rows] = table.sourceLines;
+    const odd = rows.find((line) => leading(line) !== leading(header) || trailing(line) !== trailing(header));
+    if (odd !== undefined) {
+      const differs = leading(odd) !== leading(header) ? (leading(header) ? "does not start with a pipe" : "starts with a pipe") : trailing(header) ? "does not end with a pipe" : "ends with a pipe";
+      problems.push(`the table starting "${header.trim().slice(0, 40)}" mixes pipe styles: the row "${odd.trim().slice(0, 40)}" ${differs}, unlike the header (markdownlint MD055 fails this)`);
+    }
+  }
+  const text = content;
+  for (const paragraphLines of pipeOnlyParagraphs(content)) {
+    problems.push(`the table starting "${paragraphLines[0].trim().slice(0, 40)}" has no separator row (| --- |) under its header, so it renders as plain text`);
+  }
+  for (const table of tables(content)) {
+    const startLine = lineOf(text, table.start);
+    table.cellCounts.slice(1).forEach((cells, index) => {
+      if (cells !== table.cellCounts[0]) {
+        problems.push(`table row ${startLine + index + 2} has ${cells} cells but its header has ${table.cellCounts[0]}; an unescaped "|" or a missing cell breaks the row`);
+      }
+    });
+  }
+  // An HTML comment left open hides everything after it.
+  if (htmlNodes(content).some((node) => node.value.includes("<!--") && node.value.lastIndexOf("-->") < node.value.lastIndexOf("<!--"))) {
+    problems.push(`an HTML comment (<!--) is never closed, so the rest of the page does not render`);
+  }
   return problems;
+}
+
+// Paragraphs made only of "| a | b |" lines with no separator: a table
+// written without its | --- | row.
+function pipeOnlyParagraphs(content) {
+  const prose = proseOnly(content);
+  const found = [];
+  for (const block of prose.split(/\n\s*\n/)) {
+    const lines = block.split("\n").filter((line) => line.trim() !== "");
+    if (lines.length >= 2 && lines.every((line) => /^\s*\|.*\|\s*$/.test(line)) && !lines.some((line) => /^\s*\|?\s*:?-{3,}/.test(line))) {
+      found.push(lines);
+    }
+  }
+  return found;
 }
 
 const placeholderPatterns = [
@@ -253,7 +265,7 @@ async function loadTemplateText() {
     if (component && component !== "endpoint" && component !== "api") {
       // A component two templates share says nothing about which one a doc used.
       // Several templates may share a component; keep them all and match by overlap.
-      headingsByComponent.set(component, [...(headingsByComponent.get(component) || []), text.split(/\r?\n/).filter((line) => /^## /.test(line)).map((line) => line.slice(3).trim())]);
+      headingsByComponent.set(component, [...(headingsByComponent.get(component) || []), headings(text).filter((heading) => heading.depth === 2).map((heading) => heading.text)]);
     }
     if (description) {
       descriptions.add(description.trim());
@@ -367,8 +379,8 @@ async function main() {
 
     // Prose: the text outside frontmatter, fenced code blocks (any fence
     // length) and code spans, which are shown as text.
-    const prose = withoutFences(content.replace(/^---\n[\s\S]*?\n---\n/, ""))
-      .replace(/`+[^`\n]*?`+/g, "");
+    // What a reader sees as prose: no frontmatter, code blocks or inline code.
+    const prose = proseOnly(content);
 
     // Placeholders a person leaves while drafting, in prose.
     // ("XXX" is not one: it is an ISO currency code and a common format mask.)
@@ -384,8 +396,7 @@ async function main() {
       warnings.push(`${relativePath}: no ## section headings`);
     }
     // The page title: Docusaurus can fall back on the frontmatter title, other renderers cannot.
-    const titleBody = withoutFences(content.replace(/^---\n[\s\S]*?\n---\n/, ""));
-    if (!/^ {0,3}# \S/m.test(titleBody) && !/^[^\n#>|-][^\n]*\n {0,3}=+\s*$/m.test(titleBody)) {
+    if (!headings(content).some((heading) => heading.depth === 1)) {
       warnings.push(`${relativePath}: no # title heading`);
     }
 
@@ -541,7 +552,7 @@ async function main() {
 
     // Generated placeholder values: the spec gave no example for these fields.
     // Only in code blocks: a JSON example with "value" in it, not prose.
-    const codeOnly = fencedBlocks(content).map((block) => block.body).join("\n");
+    const codeOnly = fencedCode(content).map((block) => block.body).join("\n");
     const placeholderValueCount = (codeOnly.match(/":\s*"value"/g) || []).length;
     if (placeholderValueCount > 0) {
       warnings.push(

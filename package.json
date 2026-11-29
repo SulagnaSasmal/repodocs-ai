@@ -53,7 +53,10 @@
     "ajv": "^8.20.0",
     "ajv-draft-04": "^1.0.0",
     "ajv-formats": "^3.0.1",
-    "js-yaml": "^5.5.0"
+    "js-yaml": "^5.5.0",
+    "mdast-util-from-markdown": "^2.1.0",
+    "mdast-util-gfm-table": "^2.0.1",
+    "micromark-extension-gfm-table": "^2.1.2"
   },
   "bin": {
     "repodocs-ai": "bin/repodocs.mjs"
