@@ -4,6 +4,31 @@ This changelog tracks product-facing changes to RepoDocs AI.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.0] - 2026-11-29
+
+Every release check from 1.1.0 to 1.2.7 found new gaps, and most of them traced back to the same cause: the checks read schemas, Markdown, HTML and shell commands with hand-written rules, so each new trick needed a new rule. 2.0.0 replaces those rules with the standard parsers and validators a docs site, a browser and a shell actually use, keeps every case the release checks wrote as a regression corpus that CI replays, and moves releases to a tag-driven workflow that verifies before it publishes.
+
+### Breaking
+
+- **Node.js 22.12 or later.** Node.js 20 reached end of life on 30 April 2026, and the test and lint tools already required 22. CI runs on Node.js 22, 24 and 26.
+- **The control plane has no keyless mode.** It refuses to start until `REPODOCS_CONTROL_PLANE_BOOTSTRAP_KEY` is set or Redis already holds users. In 1.2.7 a server with no key answered requests from the same machine; a reverse proxy, a container port mapping or a DNS-rebinding page can each make a remote caller look local, so the address a request comes from is no longer treated as a credential. To migrate a local setup, set the key (`openssl rand -hex 24`) and send it as `X-API-Key` or `Authorization: Bearer`.
+- **Unsafe-HTML messages name what was found.** They read like `<object>`, `an inline event handler (onerror on <img>)` or `a javascript: Markdown link` instead of the fixed groups `<object> or <embed>` and `an inline event handler (on...=)`. Scripts that match the old wording need updating.
+- **A curl URL with an unquoted `&` now fails validation.** A shell runs the command in the background at the `&` and sends nothing after it, so the example never worked as pasted; 1.2.7 read the URL whole and passed it. Quote the URL.
+
+### Changed
+
+- **Example values are checked with Ajv,** the JSON Schema validator: draft-04 rules for OpenAPI 3.0 (`nullable`, boolean `exclusiveMinimum`) and 2020-12 for 3.1, with RFC 3339 formats from ajv-formats. readOnly and writeOnly apply by direction, `allOf` parts merge, and objects with declared properties reject fields the schema does not define. Messages still name the field and the rule it breaks.
+- **Markdown is read from a CommonMark and GFM syntax tree** (micromark and mdast) instead of line patterns: headings, sections, code blocks, tables, inline code, links and raw HTML come from the tree a docs site builds. Each doc is parsed once.
+- **Unsafe HTML is found by tokenizing, then comparing with an allowlist.** Every start tag in the prose is read by parse5's tokenizer, which implements the browser's algorithm, so entities, tabs inside `java\tscript:`, unquoted values and `/` between attributes resolve the way a browser resolves them. Tags are checked wherever a browser would put them: a `<body onload>` in the middle of a page is caught, since a browser copies its attributes onto the page's own `<body>`. The allowlist starts from GitHub's sanitizer schema and adds the formatting elements docs sites use (`<figure>`, `<mark>`, `<small>`, `<abbr>`, `<video>` and others). A standard element outside it, any SVG or MathML, an event handler, `srcdoc`, `http-equiv`, a style that loads a URL, or a `javascript:`, `vbscript:` or `data:` URL in any URL attribute, link, image or definition is an error that names the element, attribute or link. Custom and misspelt tag names (`<T>`, `List<String>`) are not reported as unsafe. Split tags such as `<scr<script>ipt>`, and handler-like text a browser would not read as one (`<img/src=x/onerror=...>`), stay errors, since sanitizers, exporters and older engines can read them differently.
+- **curl commands are split into words by a shell tokenizer** (shell-quote) instead of a regular expression: quotes, escapes and joined pieces are handled, and a command ends where the shell ends it, at a pipe, `;`, `&&`, an unquoted `&`, a redirect or a comment. A command cut short by an unquoted `&` is reported with the word it was cut before.
+
+### Added
+
+- **Regression corpus** (`tests/corpus/`): the 572 breaks, legitimate edits and controls from the v1.2.6 release check, frozen with the verdict each got. CI replays them on every pull request; a case may get better, never worse. `npm run test:corpus` runs it locally.
+- **Packed-install check** (`npm run check:package`): packs the tarball, installs it into an empty project and runs `init`, `generate` and `validate` from there, so a file missing from `files` or a runtime dependency listed under `devDependencies` fails in CI.
+- **Tag-driven releases** (`.github/workflows/release.yml`): pushing `vX.Y.Z` runs validation, the tests, the corpus and the packed-install check on the tagged commit, refuses a tag that does not match `package.json`, `package-lock.json`, `TEMPLATE_VERSION` and a dated CHANGELOG section (`npm run check:release`), and then creates the GitHub release with this section as notes and the tarball attached. CONTRIBUTING.md describes the steps.
+- **CI matrix:** the tests and validation run on Node.js 22, 24 and 26; the corpus and the packed-install check run as their own jobs.
+
 ## [1.2.7] - 2026-11-28
 
 Fixes from the v1.2.6 fresh-agent release check, which used the Velo Payments API (OpenAPI 3.0.2, 100 operations) and a small synthetic spec for the features Velo lacks, with 496 deliberate breaks and 72 legitimate edits. v1.2.6 failed the run on 365 breaks, warned on 24, missed 107 and rejected 4 legitimate edits; its generated docs failed `validate` (67 errors) and the CI lint step (34 errors) on Velo as generated. On v1.2.7 the generated docs pass both, and against a baseline generated by v1.2.7 the same run fails on 460 breaks, warns on 25, misses 10 (unverifiable, by design, or no longer possible) and accepts all 72 legitimate edits. See `.github/release-checks/2026-11-28-v1.2.6.md`.

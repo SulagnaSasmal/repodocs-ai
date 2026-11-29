@@ -1,0 +1,101 @@
+name: Release
+
+# Pushing a tag such as v2.0.0 publishes that release. Nothing is published
+# unless the tag matches package.json, package-lock.json, TEMPLATE_VERSION and
+# a dated CHANGELOG.md section, and the tests, corpus and packed install pass
+# on the tagged commit.
+on:
+  push:
+    tags:
+      - "v*.*.*"
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify the tagged commit
+    runs-on: ubuntu-latest
+
+    services:
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+
+    steps:
+      - name: Checkout the tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Check the tag against the version files and CHANGELOG
+        run: node scripts/verify-release.mjs "${GITHUB_REF_NAME}" --notes-file release-notes.md
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Run validation
+        run: npm run validate
+
+      - name: Run tests
+        env:
+          REPODOCS_TEST_REDIS_URL: redis://127.0.0.1:6379/15
+        run: npm test
+
+      - name: Replay the regression corpus
+        run: npm run test:corpus
+
+      - name: Check the packed install
+        run: npm run check:package
+
+      - name: Pack the release tarball
+        run: npm pack
+
+      - name: Keep the notes and tarball for the publish job
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release
+          path: |
+            release-notes.md
+            repodocs-ai-*.tgz
+
+  publish:
+    name: Publish the GitHub release
+    needs: verify
+    runs-on: ubuntu-latest
+    # Only this job may write, and only to releases.
+    permissions:
+      contents: write
+    steps:
+      - name: Fetch the notes and tarball
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release
+
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "${GITHUB_REF_NAME}"
+          --repo "${GITHUB_REPOSITORY}"
+          --verify-tag
+          --title "${GITHUB_REF_NAME}"
+          --notes-file release-notes.md
+          repodocs-ai-*.tgz

@@ -131,14 +131,14 @@ The tests include the full adopter path (`init`, `generate`, `validate`, and the
 
 Install the `repodocs-ai` command, set up a docs repository, generate docs from your OpenAPI spec, and validate them.
 
-> Requires Node.js 20 or later. Check with `node --version`.
+> Requires Node.js 22 or later. Check with `node --version`.
 
 ```bash
-npm install -g github:SulagnaSasmal/repodocs-ai#v1.2.7
+npm install -g github:SulagnaSasmal/repodocs-ai#v2.0.0
 repodocs-ai init company-docs
 ```
 
-Or run any command once without installing, with `npx --yes github:SulagnaSasmal/repodocs-ai#v1.2.7 <command>`. Paths resolve from the folder you run the command in. Run `repodocs-ai help` for every command.
+Or run any command once without installing, with `npx --yes github:SulagnaSasmal/repodocs-ai#v2.0.0 <command>`. Paths resolve from the folder you run the command in. Run `repodocs-ai help` for every command.
 
 `init` copies the templates, prompts, diagrams, schema and review checklists, and writes a CI workflow, a CODEOWNERS file to fill in, and a starter README. It does not run `git init` or create the GitHub repository for you. Add `--with-examples` to include the payments example set.
 

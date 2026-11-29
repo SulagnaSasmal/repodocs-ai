@@ -14,8 +14,16 @@ permissions:
   contents: read
 
 jobs:
-  validate:
+  # Unit tests and the repository's own docs, on every Node.js line the
+  # package supports (package.json "engines"): 22 (maintenance LTS),
+  # 24 (active LTS) and 26 (active LTS).
+  test:
+    name: Tests (Node.js ${{ matrix.node }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24, 26]
 
     # Redis for the control-plane security tests; reachable only inside the job.
     services:
@@ -36,7 +44,7 @@ jobs:
       - name: Setup Node.js
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: 24
+          node-version: ${{ matrix.node }}
           cache: npm
 
       - name: Install dependencies
@@ -49,3 +57,42 @@ jobs:
         env:
           REPODOCS_TEST_REDIS_URL: redis://127.0.0.1:6379/15
         run: npm test
+
+  # Every break and legitimate edit from earlier release checks, replayed
+  # against the current validators. A case may get better, never worse.
+  corpus:
+    name: Regression corpus
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Replay the regression corpus
+        run: npm run test:corpus
+
+  # Install the packed tarball into an empty project and run the CLI, the way
+  # a user gets it: only the files in "files" and the runtime dependencies.
+  package:
+    name: Packed install
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install, init, generate and validate from the tarball
+        run: npm run check:package
