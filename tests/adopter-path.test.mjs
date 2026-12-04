@@ -98,7 +98,7 @@ describe.each(fixtures)("adopter path with %s", (fixture) => {
       { cwd: repoRoot }
     );
     validateOutput = result.stdout;
-  });
+  }, 120000); // generate and validate a large spec (Adyen: 630 KB) on a two-core CI runner
 
   it("passes validate:docs with every check run and none skipped or failed", () => {
     expect(validateOutput).not.toContain("[FAIL]");

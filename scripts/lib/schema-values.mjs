@@ -64,14 +64,30 @@ function resolveUncached(spec, schema, depth = 0) {
 }
 
 // The shapes a schema allows: each oneOf/anyOf option, flattened, or itself.
+// Results are kept per spec and schema, so the same shape objects come back
+// each time and the compiled validators in schema-check.mjs are reused.
+const shapeCache = new WeakMap();
 export function expandShapes(spec, schema, depth = 0) {
+  if (depth > 0 || !spec || typeof spec !== "object" || !schema || typeof schema !== "object") {
+    return expandUncached(spec, schema, depth);
+  }
+  let perSpec = shapeCache.get(spec);
+  if (!perSpec) {
+    perSpec = new WeakMap();
+    shapeCache.set(spec, perSpec);
+  }
+  if (!perSpec.has(schema)) perSpec.set(schema, expandUncached(spec, schema, depth));
+  return perSpec.get(schema);
+}
+
+function expandUncached(spec, schema, depth = 0) {
   const resolved = resolveSchema(spec, schema);
   if (!resolved || depth > 6) {
     return [];
   }
   const variants = resolved.oneOf || resolved.anyOf;
   if (Array.isArray(variants) && variants.length > 0) {
-    const expanded = variants.flatMap((variant) => expandShapes(spec, variant, depth + 1));
+    const expanded = variants.flatMap((variant) => expandUncached(spec, variant, depth + 1));
     if (!resolved.properties || Object.keys(resolved.properties).length === 0) {
       return expanded;
     }

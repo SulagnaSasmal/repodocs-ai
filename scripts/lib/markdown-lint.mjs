@@ -66,7 +66,12 @@ export function lintMarkdown(text, config) {
 // - MD028, two blockquotes separated by a blank line (two GitHub alerts in a
 //   row): an HTML comment between them keeps them apart.
 export function fixMarkdown(text, config) {
-  let current = applyFixes(text, lintMarkdown(text, config).map((violation) => violation.raw));
+  const first = lintMarkdown(text, config);
+  if (first.length === 0) return text;
+  let current = applyFixes(text, first.map((violation) => violation.raw));
+  // The two unfixable rules show up in the first pass; most docs have
+  // neither, so most docs are linted once.
+  if (!first.some((violation) => /MD036|MD028/.test(violation.rule))) return current;
   for (let pass = 0; pass < 3; pass += 1) {
     const violations = lintMarkdown(current, config).filter((violation) => /MD036|MD028/.test(violation.rule));
     if (violations.length === 0) break;

@@ -1118,7 +1118,16 @@ function buildParameterExampleValue(spec, operation, parameter) {
   // A same-named field of the request or response is used only when its
   // value fits the parameter's own schema: "owner" the path segment is a
   // string even when "owner" in the response is a user object.
-  const fitsParameter = (value) => value !== undefined && (!parameter.schema || valueProblems(spec, value, [parameter.schema], "request").length === 0);
+  const parameterTypes = [].concat(resolveSharedSchema(spec, parameter.schema)?.type || []);
+  const jsonTypeOf = (value) => (value === null ? "null" : Array.isArray(value) ? "array" : typeof value === "number" ? (Number.isInteger(value) ? "integer" : "number") : typeof value);
+  const fitsParameter = (value) => {
+    if (value === undefined) return false;
+    if (!parameter.schema) return true;
+    // A quick type test first: most mismatches (an object for a string) end here.
+    const type = jsonTypeOf(value);
+    if (parameterTypes.length > 0 && !parameterTypes.includes(type) && !(type === "integer" && parameterTypes.includes("number"))) return false;
+    return valueProblems(spec, value, [parameter.schema], "request").length === 0;
+  };
   const requestSchema = requestMedia(operation)?.media?.schema;
   const requestMatch = findNamedPropertyExample(spec, requestSchema, parameter.name);
   if (fitsParameter(requestMatch)) {
