@@ -1,0 +1,358 @@
+openapi: 3.0.3
+info:
+  title: Rail Tickets API
+  version: 2.4.0
+  description: |
+    Probe spec for the v2.0.0 release check findings. Written for these tests.
+
+    **Rate limits**
+
+    > [!NOTE]
+    > Requests are limited per key.
+
+    > [!NOTE]
+    > Contact support@rail.test to raise the limit.
+servers:
+  - url: https://api.rail.test/v1
+security:
+  - apiKey: []
+    basicAuth: []
+  - bearerAuth: []
+components:
+  securitySchemes:
+    apiKey:
+      type: apiKey
+      in: header
+      name: X-Api-Key
+    basicAuth:
+      type: http
+      scheme: basic
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    Ticket:
+      type: object
+      required: [passenger_name, journey_id]
+      properties:
+        id:
+          type: string
+          format: uuid
+          readOnly: true
+          example: 2f6c1d0e-8a1b-4c3d-9e2f-0a1b2c3d4e5f
+        journey_id:
+          type: string
+          format: uuid
+          example: 7d1e2f3a-4b5c-4d6e-8f70-1a2b3c4d5e6f
+        passenger_name:
+          type: string
+          example: Asha Rao
+        bicycle:
+          type: boolean
+          example: false
+    Links:
+      type: object
+      properties:
+        links:
+          type: object
+          properties:
+            self:
+              type: string
+              format: uri
+              example: https://api.rail.test/v1/tickets/2f6c1d0e-8a1b-4c3d-9e2f-0a1b2c3d4e5f
+    TicketResponse:
+      allOf:
+        - $ref: '#/components/schemas/Ticket'
+        - $ref: '#/components/schemas/Links'
+    ItemBase:
+      type: object
+      required: [sku, name]
+      properties:
+        sku:
+          type: string
+          example: RT-1001
+        name:
+          type: string
+          example: Seat reservation
+    Physical:
+      type: object
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          enum: [physical]
+        weight_kg:
+          type: number
+          example: 0.2
+    Digital:
+      type: object
+      required: [kind]
+      properties:
+        kind:
+          type: string
+          enum: [digital]
+        download_url:
+          type: string
+          format: uri
+          example: https://downloads.rail.test/pass.pdf
+    Item:
+      allOf:
+        - $ref: '#/components/schemas/ItemBase'
+        - oneOf:
+            - $ref: '#/components/schemas/Physical'
+            - $ref: '#/components/schemas/Digital'
+    User:
+      type: object
+      properties:
+        login:
+          type: string
+          example: asha
+        id:
+          type: integer
+          example: 7
+    Team:
+      type: object
+      required: [slug, type]
+      properties:
+        slug:
+          type: string
+          example: night-crew
+        name:
+          type: string
+          example: Night crew
+        type:
+          type: string
+          example: team
+paths:
+  /tickets:
+    post:
+      operationId: createTicket
+      summary: Book a ticket
+      description: Books a ticket on a journey.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Ticket'
+      responses:
+        '201':
+          description: Booked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TicketResponse'
+        '400':
+          description: Invalid request
+  /tickets/{ticketId}:
+    get:
+      operationId: getTicket
+      summary: Get a ticket
+      description: Returns one ticket.
+      parameters:
+        - name: ticketId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          example: 2f6c1d0e-8a1b-4c3d-9e2f-0a1b2c3d4e5f
+        - name: include
+          in: query
+          schema:
+            type: string
+            enum: [journey, passenger]
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TicketResponse'
+        '404':
+          description: Not found
+  /items:
+    post:
+      operationId: createItem
+      summary: Add an item
+      description: Adds a physical or digital item.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Item'
+            example:
+              sku: RT-1001
+              name: Seat reservation
+              kind: physical
+              weight_kg: 0.2
+      responses:
+        '201':
+          description: Added
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Item'
+              example:
+                sku: RT-1001
+                name: Seat reservation
+                kind: physical
+                weight_kg: 0.2
+  /alerts/{alertId}:
+    get:
+      operationId: getAlert
+      summary: Get an alert
+      description: Returns a service alert.
+      parameters:
+        - name: alertId
+          in: path
+          required: true
+          schema:
+            type: integer
+          example: 12
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  state:
+                    type: string
+                    enum: [open, dismissed]
+                  dismissed_reason:
+                    type: string
+                    nullable: true
+                    enum: [duplicate, resolved]
+              example:
+                state: open
+                dismissed_reason: null
+  /refs/{ref}:
+    delete:
+      operationId: deleteRef
+      summary: Delete a reference
+      description: Deletes a timetable reference, for example `heads/winter`.
+      parameters:
+        - name: ref
+          in: path
+          required: true
+          schema:
+            type: string
+          example: heads/winter
+      responses:
+        '204':
+          description: Deleted
+  /owners/{owner}/tickets:
+    get:
+      operationId: listOwnerTickets
+      summary: List an owner's tickets
+      description: Lists the tickets an account holds.
+      parameters:
+        - name: owner
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: holder
+          in: query
+          description: Holder login.
+          schema:
+            type: string
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    ticket_id:
+                      type: string
+                      example: RT-99
+                    owner:
+                      $ref: '#/components/schemas/User'
+                    holder:
+                      $ref: '#/components/schemas/User'
+  /session:
+    get:
+      operationId: whoAmI
+      summary: Check the session
+      description: Returns the signed-in user.
+      security: []
+      parameters:
+        - name: Cookie
+          in: header
+          schema:
+            type: string
+          example: rail_session=abc123
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/User'
+  /reviews:
+    get:
+      operationId: listReviews
+      summary: List reviews
+      description: Lists who reviewed a timetable change.
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    reviewer:
+                      anyOf:
+                        - $ref: '#/components/schemas/User'
+                        - $ref: '#/components/schemas/Team'
+              example:
+                - reviewer:
+                    slug: night-crew
+                    name: Night crew
+  /notes/{noteId}:
+    patch:
+      operationId: updateNote
+      summary: Update a note
+      description: Updates a note.
+      parameters:
+        - name: noteId
+          in: path
+          required: true
+          schema:
+            type: string
+          example: n-1
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                files:
+                  type: object
+                  description: A file is removed if it has neither at least one of `content` or `filename`.
+                  additionalProperties:
+                    type: object
+                    properties:
+                      content:
+                        type: string
+                      filename:
+                        type: string
+            example:
+              files:
+                route.txt:
+                  content: Platform 4
+      responses:
+        '200':
+          description: OK

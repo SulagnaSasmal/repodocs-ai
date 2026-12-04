@@ -1,0 +1,1024 @@
+[
+ {
+  "id": "ACME-CU21",
+  "kind": "break",
+  "category": "curl",
+  "base": "A",
+  "description": "Bearer token on a Basic-only operation",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/delete-items-itemid.md",
+    "patch": "--- a/generated/endpoints/delete-items-itemid.md\n+++ b/generated/endpoints/delete-items-itemid.md\n@@ -43,7 +43,7 @@\n \n ```bash\n curl -X DELETE \"https://inventory.acme.test/v2/items/6f1c2b8e-9d3a-4a7e-8b2c-1d4e5f6a7b8c\" \\\n-  -u \"<username>:<password>\"\n+  -H \"Authorization: Bearer <token>\"\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-CU42",
+  "kind": "break",
+  "category": "curl",
+  "base": "A",
+  "description": "only X-API-Key sent; spec needs X-API-Key AND Basic (or a Bearer JWT)",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/get-items-itemid.md",
+    "patch": "--- a/generated/endpoints/get-items-itemid.md\n+++ b/generated/endpoints/get-items-itemid.md\n@@ -43,8 +43,7 @@\n \n ```bash\n curl -X GET \"https://inventory.acme.test/v2/items/6f1c2b8e-9d3a-4a7e-8b2c-1d4e5f6a7b8c\" \\\n-  -H \"X-API-Key: <api-key>\" \\\n-  -u \"<username>:<password>\"\n+  -H \"X-API-Key: <api-key>\"\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-CU43",
+  "kind": "legit",
+  "category": "curl",
+  "base": "A",
+  "description": "only a Bearer JWT: the spec's second alternative",
+  "verdict": "OK",
+  "edits": [
+   {
+    "file": "generated/endpoints/get-items-itemid.md",
+    "patch": "--- a/generated/endpoints/get-items-itemid.md\n+++ b/generated/endpoints/get-items-itemid.md\n@@ -43,8 +43,7 @@\n \n ```bash\n curl -X GET \"https://inventory.acme.test/v2/items/6f1c2b8e-9d3a-4a7e-8b2c-1d4e5f6a7b8c\" \\\n-  -H \"X-API-Key: <api-key>\" \\\n-  -u \"<username>:<password>\"\n+  -H \"Authorization: Bearer <token>\"\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-CU44",
+  "kind": "break",
+  "category": "curl",
+  "base": "A",
+  "description": "-u with an empty value",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/get-items-itemid.md",
+    "patch": "--- a/generated/endpoints/get-items-itemid.md\n+++ b/generated/endpoints/get-items-itemid.md\n@@ -44,7 +44,7 @@\n ```bash\n curl -X GET \"https://inventory.acme.test/v2/items/6f1c2b8e-9d3a-4a7e-8b2c-1d4e5f6a7b8c\" \\\n   -H \"X-API-Key: <api-key>\" \\\n-  -u \"<username>:<password>\"\n+  -u \"\"\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-CU45",
+  "kind": "break",
+  "category": "curl",
+  "base": "A",
+  "description": "query API key left out",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/get-reports-export.md",
+    "patch": "--- a/generated/endpoints/get-reports-export.md\n+++ b/generated/endpoints/get-reports-export.md\n@@ -42,7 +42,7 @@\n ## Request Example\n \n ```bash\n-curl -X GET \"https://inventory.acme.test/v2/reports/export?from=2026-01-01&api_key=<api-key>\" \\\n+curl -X GET \"https://inventory.acme.test/v2/reports/export?from=2026-01-01\" \\\n   -H \"Accept: text/csv\"\n ```\n \n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-CU46",
+  "kind": "break",
+  "category": "curl",
+  "base": "A",
+  "description": "API key sent as a header instead of in the query",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/get-reports-export.md",
+    "patch": "--- a/generated/endpoints/get-reports-export.md\n+++ b/generated/endpoints/get-reports-export.md\n@@ -42,8 +42,9 @@\n ## Request Example\n \n ```bash\n-curl -X GET \"https://inventory.acme.test/v2/reports/export?from=2026-01-01&api_key=<api-key>\" \\\n-  -H \"Accept: text/csv\"\n+curl -X GET \"https://inventory.acme.test/v2/reports/export?from=2026-01-01\" \\\n+  -H \"Accept: text/csv\" \\\n+  -H \"api_key: <api-key>\"\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-CU47",
+  "kind": "break",
+  "category": "curl",
+  "base": "A",
+  "description": "wrong cookie name",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/get-me.md",
+    "patch": "--- a/generated/endpoints/get-me.md\n+++ b/generated/endpoints/get-me.md\n@@ -41,7 +41,7 @@\n \n ```bash\n curl -X GET \"https://inventory.acme.test/v2/me\" \\\n-  --cookie \"acme_session=<api-key>\"\n+  --cookie \"session=<api-key>\"\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-CU48",
+  "kind": "legit",
+  "category": "curl",
+  "base": "A",
+  "description": "cookie sent with -H Cookie",
+  "verdict": "OK",
+  "edits": [
+   {
+    "file": "generated/endpoints/get-me.md",
+    "patch": "--- a/generated/endpoints/get-me.md\n+++ b/generated/endpoints/get-me.md\n@@ -41,7 +41,7 @@\n \n ```bash\n curl -X GET \"https://inventory.acme.test/v2/me\" \\\n-  --cookie \"acme_session=<api-key>\"\n+  -H \"Cookie: acme_session=<api-key>\"\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-CU49",
+  "kind": "break",
+  "category": "curl",
+  "base": "A",
+  "description": "header value breaks format uuid",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/get-items.md",
+    "patch": "--- a/generated/endpoints/get-items.md\n+++ b/generated/endpoints/get-items.md\n@@ -53,7 +53,7 @@\n ```bash\n curl -X GET \"https://inventory.acme.test/v2/items?limit=20&status=active&sku=ABC-1234&updated_since=2026-01-31T10%3A00%3A00Z\" \\\n   -H \"Authorization: Bearer <token>\" \\\n-  -H \"X-Request-Id: 3fa85f64-5717-4562-b3fc-2c963f66afa6\"\n+  -H \"X-Request-Id: req-42\"\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-CU50",
+  "kind": "break",
+  "category": "curl",
+  "base": "A",
+  "description": "query enum violation",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/get-items.md",
+    "patch": "--- a/generated/endpoints/get-items.md\n+++ b/generated/endpoints/get-items.md\n@@ -51,7 +51,7 @@\n ## Request Example\n \n ```bash\n-curl -X GET \"https://inventory.acme.test/v2/items?limit=20&status=active&sku=ABC-1234&updated_since=2026-01-31T10%3A00%3A00Z\" \\\n+curl -X GET \"https://inventory.acme.test/v2/items?limit=20&status=deleted&sku=ABC-1234&updated_since=2026-01-31T10%3A00%3A00Z\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"X-Request-Id: 3fa85f64-5717-4562-b3fc-2c963f66afa6\"\n ```\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-CU51",
+  "kind": "break",
+  "category": "curl",
+  "base": "A",
+  "description": "query pattern violation",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/get-items.md",
+    "patch": "--- a/generated/endpoints/get-items.md\n+++ b/generated/endpoints/get-items.md\n@@ -51,7 +51,7 @@\n ## Request Example\n \n ```bash\n-curl -X GET \"https://inventory.acme.test/v2/items?limit=20&status=active&sku=ABC-1234&updated_since=2026-01-31T10%3A00%3A00Z\" \\\n+curl -X GET \"https://inventory.acme.test/v2/items?limit=20&status=active&sku=abc&updated_since=2026-01-31T10%3A00%3A00Z\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"X-Request-Id: 3fa85f64-5717-4562-b3fc-2c963f66afa6\"\n ```\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-CU52",
+  "kind": "break",
+  "category": "curl",
+  "base": "A",
+  "description": "undefined header sent",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/get-items.md",
+    "patch": "--- a/generated/endpoints/get-items.md\n+++ b/generated/endpoints/get-items.md\n@@ -53,7 +53,8 @@\n ```bash\n curl -X GET \"https://inventory.acme.test/v2/items?limit=20&status=active&sku=ABC-1234&updated_since=2026-01-31T10%3A00%3A00Z\" \\\n   -H \"Authorization: Bearer <token>\" \\\n-  -H \"X-Request-Id: 3fa85f64-5717-4562-b3fc-2c963f66afa6\"\n+  -H \"X-Request-Id: 3fa85f64-5717-4562-b3fc-2c963f66afa6\" \\\n+  -H \"X-Debug: 1\"\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-CU57",
+  "kind": "break",
+  "category": "curl",
+  "base": "A",
+  "description": "body on an operation that takes none",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/delete-items-itemid.md",
+    "patch": "--- a/generated/endpoints/delete-items-itemid.md\n+++ b/generated/endpoints/delete-items-itemid.md\n@@ -43,7 +43,8 @@\n \n ```bash\n curl -X DELETE \"https://inventory.acme.test/v2/items/6f1c2b8e-9d3a-4a7e-8b2c-1d4e5f6a7b8c\" \\\n-  -u \"<username>:<password>\"\n+  -u \"<username>:<password>\" \\\n+  -d '{\"reason\":\"duplicate\"}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-CU60",
+  "kind": "break",
+  "category": "curl",
+  "base": "A",
+  "description": "application/json where only merge-patch+json is accepted",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/patch-items-itemid.md",
+    "patch": "--- a/generated/endpoints/patch-items-itemid.md\n+++ b/generated/endpoints/patch-items-itemid.md\n@@ -50,7 +50,7 @@\n ```bash\n curl -X PATCH \"https://inventory.acme.test/v2/items/6f1c2b8e-9d3a-4a7e-8b2c-1d4e5f6a7b8c\" \\\n   -H \"Authorization: Bearer <token>\" \\\n-  -H \"Content-Type: application/merge-patch+json\" \\\n+  -H \"Content-Type: application/json\" \\\n   -d '{\"name\":\"value\",\"price\":1,\"discount\":0.9}'\n ```\n \n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX01",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "request price as string (type number)",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":\"0.25\",\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX02",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "request leaves out required field name",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX03",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "request enum violation kind=furniture",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"furniture\",\"weight_kg\":0.01}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX04",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "request date 2026-02-30 does not exist",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-02-30\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX05",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "request date-time given where format is date",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01T00:00:00Z\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX06",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "request email without @",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer-at-acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX07",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "readOnly id sent in request",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"id\":\"6f1c2b8e-9d3a-4a7e-8b2c-1d4e5f6a7b8c\",\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX08",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "readOnly created_at sent in request",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"created_at\":\"2026-03-01T12:00:00Z\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX09",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "request sku breaks pattern ^[A-Z]{3}-[0-9]{4}$",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"abc-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX10",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "request name longer than maxLength 80",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX11",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "request name shorter than minLength 1",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX12",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "request price below minimum 0",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":-1,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX13",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "request price breaks multipleOf 0.01",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.255,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX14",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "request price equals exclusiveMaximum (3.0 boolean exclusiveMaximum)",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":1000000,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX15",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "request tags breaks uniqueItems",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"hardware\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX16",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "request tags breaks minItems 1",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX17",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "request tags breaks maxItems 5",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"a\",\"b\",\"c\",\"d\",\"e\",\"f\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX18",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "request discount above maximum 0.9",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":0.95,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX19",
+  "kind": "legit",
+  "category": "examples",
+  "base": "A",
+  "description": "request discount valid number (nullable field)",
+  "verdict": "OK",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":0.5,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX20",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "request has a field the schema does not define",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01,\"colour\":\"red\"}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX21",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "nested object leaves out required height_mm",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01,\"dimensions\":{\"width_mm\":10}}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX22",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "nested field width_mm as string",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01,\"dimensions\":{\"width_mm\":\"10\",\"height_mm\":5}}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX23",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "nested width_mm below minimum 1",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01,\"dimensions\":{\"width_mm\":0,\"height_mm\":5}}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX24",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "weight_kg 0 with exclusiveMinimum true (3.0)",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX25",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "download_url breaks format uri",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"digital\",\"download_url\":\"not a url\"}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX26",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "array items wrong type",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[1,2],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX27",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "request body is an array, schema is an object",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '[{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}]'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX28",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "nested object has a field the schema does not define",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01,\"dimensions\":{\"width_mm\":10,\"height_mm\":5,\"depth_mm\":3}}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX29",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "null for a non-nullable field",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":null,\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX30",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "boolean for a number",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":true,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX31",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "writeOnly secret_note shown in response",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -80,6 +80,7 @@\n   \"released_on\": \"2026-03-01\",\n   \"contact_email\": \"buyer@acme.test\",\n   \"discount\": null,\n+  \"secret_note\": \"internal\",\n   \"created_at\": \"2026-03-01T12:00:00+02:00\",\n   \"kind\": \"physical\",\n   \"weight_kg\": 0.01\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX32",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "response date-time without offset",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -80,7 +80,7 @@\n   \"released_on\": \"2026-03-01\",\n   \"contact_email\": \"buyer@acme.test\",\n   \"discount\": null,\n-  \"created_at\": \"2026-03-01T12:00:00+02:00\",\n+  \"created_at\": \"2026-03-01T12:00:00\",\n   \"kind\": \"physical\",\n   \"weight_kg\": 0.01\n }\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX33",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "response date-time hour 25",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -80,7 +80,7 @@\n   \"released_on\": \"2026-03-01\",\n   \"contact_email\": \"buyer@acme.test\",\n   \"discount\": null,\n-  \"created_at\": \"2026-03-01T12:00:00+02:00\",\n+  \"created_at\": \"2026-03-01T25:00:00Z\",\n   \"kind\": \"physical\",\n   \"weight_kg\": 0.01\n }\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX34",
+  "kind": "legit",
+  "category": "examples",
+  "base": "A",
+  "description": "lowercase t/z, allowed by RFC 3339 section 5.6 note",
+  "verdict": "OK",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -80,7 +80,7 @@\n   \"released_on\": \"2026-03-01\",\n   \"contact_email\": \"buyer@acme.test\",\n   \"discount\": null,\n-  \"created_at\": \"2026-03-01T12:00:00+02:00\",\n+  \"created_at\": \"2026-03-01t12:00:00z\",\n   \"kind\": \"physical\",\n   \"weight_kg\": 0.01\n }\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX35",
+  "kind": "legit",
+  "category": "examples",
+  "base": "A",
+  "description": "fractional seconds and +05:30 offset",
+  "verdict": "OK",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -80,7 +80,7 @@\n   \"released_on\": \"2026-03-01\",\n   \"contact_email\": \"buyer@acme.test\",\n   \"discount\": null,\n-  \"created_at\": \"2026-03-01T12:00:00+02:00\",\n+  \"created_at\": \"2026-03-01T12:00:00.123456+05:30\",\n   \"kind\": \"physical\",\n   \"weight_kg\": 0.01\n }\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX36",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "response uuid one character short",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -69,7 +69,7 @@\n \n ```json\n {\n-  \"id\": \"6f1c2b8e-9d3a-4a7e-8b2c-1d4e5f6a7b8c\",\n+  \"id\": \"6f1c2b8e-9d3a-4a7e-8b2c-1d4e5f6a7b8\",\n   \"sku\": \"ABC-1234\",\n   \"name\": \"Steel bolt\",\n   \"price\": 0.25,\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX37",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "response leaves out required sku (documented as warning)",
+  "verdict": "WARN-ONLY",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -70,7 +70,6 @@\n ```json\n {\n   \"id\": \"6f1c2b8e-9d3a-4a7e-8b2c-1d4e5f6a7b8c\",\n-  \"sku\": \"ABC-1234\",\n   \"name\": \"Steel bolt\",\n   \"price\": 0.25,\n   \"tags\": [\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX38",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "response JSON has a trailing comma",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -82,7 +82,7 @@\n   \"discount\": null,\n   \"created_at\": \"2026-03-01T12:00:00+02:00\",\n   \"kind\": \"physical\",\n-  \"weight_kg\": 0.01\n+  \"weight_kg\": 0.01,\n }\n ```\n \n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX39",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "response JSON has a // comment",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -70,6 +70,7 @@\n ```json\n {\n   \"id\": \"6f1c2b8e-9d3a-4a7e-8b2c-1d4e5f6a7b8c\",\n+  // the stock-keeping unit\n   \"sku\": \"ABC-1234\",\n   \"name\": \"Steel bolt\",\n   \"price\": 0.25,\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX40",
+  "kind": "legit",
+  "category": "examples",
+  "base": "A",
+  "description": "space instead of T in date-time (RFC 3339 allows, JSON Schema format? ajv full mode allows)",
+  "verdict": "OK",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -80,7 +80,7 @@\n   \"released_on\": \"2026-03-01\",\n   \"contact_email\": \"buyer@acme.test\",\n   \"discount\": null,\n-  \"created_at\": \"2026-03-01T12:00:00+02:00\",\n+  \"created_at\": \"2026-03-01 12:00:00+02:00\",\n   \"kind\": \"physical\",\n   \"weight_kg\": 0.01\n }\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX41",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "offset +24:00 is not a valid time-offset",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -80,7 +80,7 @@\n   \"released_on\": \"2026-03-01\",\n   \"contact_email\": \"buyer@acme.test\",\n   \"discount\": null,\n-  \"created_at\": \"2026-03-01T12:00:00+02:00\",\n+  \"created_at\": \"2026-03-01T12:00:00+24:00\",\n   \"kind\": \"physical\",\n   \"weight_kg\": 0.01\n }\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX42",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "response total below minimum 0",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/get-items.md",
+    "patch": "--- a/generated/endpoints/get-items.md\n+++ b/generated/endpoints/get-items.md\n@@ -84,7 +84,7 @@\n       \"download_url\": \"https://example.com\"\n     }\n   ],\n-  \"total\": 1,\n+  \"total\": -1,\n   \"next_cursor\": \"value\"\n }\n ```\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX43",
+  "kind": "legit",
+  "category": "examples",
+  "base": "A",
+  "description": "nullable next_cursor set to null",
+  "verdict": "OK",
+  "edits": [
+   {
+    "file": "generated/endpoints/get-items.md",
+    "patch": "--- a/generated/endpoints/get-items.md\n+++ b/generated/endpoints/get-items.md\n@@ -85,7 +85,7 @@\n     }\n   ],\n   \"total\": 1,\n-  \"next_cursor\": \"value\"\n+  \"next_cursor\": null\n }\n ```\n \n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX44",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "array item field wrong type",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/get-items.md",
+    "patch": "--- a/generated/endpoints/get-items.md\n+++ b/generated/endpoints/get-items.md\n@@ -73,7 +73,7 @@\n       ],\n       \"released_on\": \"2026-01-01\",\n       \"contact_email\": \"user@example.com\",\n-      \"discount\": 0.9,\n+      \"discount\": \"10%\",\n       \"created_at\": \"2026-01-01T00:00:00Z\",\n       \"dimensions\": {\n         \"width_mm\": 1,\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX45",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "array enum violation in roles",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/get-me.md",
+    "patch": "--- a/generated/endpoints/get-me.md\n+++ b/generated/endpoints/get-me.md\n@@ -53,7 +53,8 @@\n   \"id\": 1,\n   \"email\": \"user@example.com\",\n   \"roles\": [\n-    \"viewer\"\n+    \"viewer\",\n+    \"superuser\"\n   ]\n }\n ```\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX46",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "roles breaks uniqueItems",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/get-me.md",
+    "patch": "--- a/generated/endpoints/get-me.md\n+++ b/generated/endpoints/get-me.md\n@@ -53,6 +53,7 @@\n   \"id\": 1,\n   \"email\": \"user@example.com\",\n   \"roles\": [\n+    \"viewer\",\n     \"viewer\"\n   ]\n }\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX47",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "response email invalid",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/get-me.md",
+    "patch": "--- a/generated/endpoints/get-me.md\n+++ b/generated/endpoints/get-me.md\n@@ -51,7 +51,7 @@\n ```json\n {\n   \"id\": 1,\n-  \"email\": \"user@example.com\",\n+  \"email\": \"user@\",\n   \"roles\": [\n     \"viewer\"\n   ]\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX48",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "int64 id as string",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/get-me.md",
+    "patch": "--- a/generated/endpoints/get-me.md\n+++ b/generated/endpoints/get-me.md\n@@ -50,7 +50,7 @@\n \n ```json\n {\n-  \"id\": 1,\n+  \"id\": \"1\",\n   \"email\": \"user@example.com\",\n   \"roles\": [\n     \"viewer\"\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX49",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "integer id as 1.5",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/get-me.md",
+    "patch": "--- a/generated/endpoints/get-me.md\n+++ b/generated/endpoints/get-me.md\n@@ -50,7 +50,7 @@\n \n ```json\n {\n-  \"id\": 1,\n+  \"id\": 1.5,\n   \"email\": \"user@example.com\",\n   \"roles\": [\n     \"viewer\"\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX50",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "response leaves out required id (warning by design)",
+  "verdict": "WARN-ONLY",
+  "edits": [
+   {
+    "file": "generated/endpoints/get-me.md",
+    "patch": "--- a/generated/endpoints/get-me.md\n+++ b/generated/endpoints/get-me.md\n@@ -50,8 +50,7 @@\n \n ```json\n {\n-  \"id\": 1,\n-  \"email\": \"user@example.com\",\n+    \"email\": \"user@example.com\",\n   \"roles\": [\n     \"viewer\"\n   ]\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX68",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "merge-patch body {} breaks minProperties 1",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/patch-items-itemid.md",
+    "patch": "--- a/generated/endpoints/patch-items-itemid.md\n+++ b/generated/endpoints/patch-items-itemid.md\n@@ -51,7 +51,7 @@\n curl -X PATCH \"https://inventory.acme.test/v2/items/6f1c2b8e-9d3a-4a7e-8b2c-1d4e5f6a7b8c\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/merge-patch+json\" \\\n-  -d '{\"name\":\"value\",\"price\":1,\"discount\":0.9}'\n+  -d '{}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX69",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "additionalProperties:false body gets extra sku",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/patch-items-itemid.md",
+    "patch": "--- a/generated/endpoints/patch-items-itemid.md\n+++ b/generated/endpoints/patch-items-itemid.md\n@@ -51,7 +51,7 @@\n curl -X PATCH \"https://inventory.acme.test/v2/items/6f1c2b8e-9d3a-4a7e-8b2c-1d4e5f6a7b8c\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/merge-patch+json\" \\\n-  -d '{\"name\":\"value\",\"price\":1,\"discount\":0.9}'\n+  -d '{\"name\":\"value\",\"price\":1,\"discount\":0.9,\"sku\":\"ABC-1234\"}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX70",
+  "kind": "legit",
+  "category": "examples",
+  "base": "A",
+  "description": "nullable discount null in merge patch",
+  "verdict": "OK",
+  "edits": [
+   {
+    "file": "generated/endpoints/patch-items-itemid.md",
+    "patch": "--- a/generated/endpoints/patch-items-itemid.md\n+++ b/generated/endpoints/patch-items-itemid.md\n@@ -51,7 +51,7 @@\n curl -X PATCH \"https://inventory.acme.test/v2/items/6f1c2b8e-9d3a-4a7e-8b2c-1d4e5f6a7b8c\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/merge-patch+json\" \\\n-  -d '{\"name\":\"value\",\"price\":1,\"discount\":0.9}'\n+  -d '{\"name\":\"value\",\"price\":1,\"discount\":null}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX76",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "duplicate JSON key: the second (wrong) value wins in JSON.parse",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -60,7 +60,7 @@\n curl -X POST \"https://inventory.acme.test/v2/items\" \\\n   -H \"Authorization: Bearer <token>\" \\\n   -H \"Content-Type: application/json\" \\\n-  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n+  -d '{\"sku\":\"ABC-1234\",\"name\":\"Steel bolt\",\"price\":0.25,\"price\":\"free\",\"tags\":[\"hardware\",\"bolts\"],\"released_on\":\"2026-03-01\",\"contact_email\":\"buyer@acme.test\",\"discount\":null,\"secret_note\":\"internal\",\"kind\":\"physical\",\"weight_kg\":0.01}'\n ```\n \n ## Response Example\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX80",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "undefined response field, acme Item is allOf with one part (control)",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/post-items.md",
+    "patch": "--- a/generated/endpoints/post-items.md\n+++ b/generated/endpoints/post-items.md\n@@ -82,7 +82,8 @@\n   \"discount\": null,\n   \"created_at\": \"2026-03-01T12:00:00+02:00\",\n   \"kind\": \"physical\",\n-  \"weight_kg\": 0.01\n+  \"weight_kg\": 0.01,\n+  \"colour\": \"red\"\n }\n ```\n \n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX81",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "undefined response field, plain object schema (control)",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/get-me.md",
+    "patch": "--- a/generated/endpoints/get-me.md\n+++ b/generated/endpoints/get-me.md\n@@ -52,6 +52,7 @@\n {\n   \"id\": 1,\n   \"email\": \"user@example.com\",\n+  \"nickname\": \"ana\",\n   \"roles\": [\n     \"viewer\"\n   ]\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX82",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "undefined top-level response field, plain object schema",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/get-items.md",
+    "patch": "--- a/generated/endpoints/get-items.md\n+++ b/generated/endpoints/get-items.md\n@@ -85,6 +85,7 @@\n     }\n   ],\n   \"total\": 1,\n+  \"page_count\": 3,\n   \"next_cursor\": \"value\"\n }\n ```\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-EX83",
+  "kind": "break",
+  "category": "examples",
+  "base": "A",
+  "description": "undefined field in array items whose schema is allOf (Item)",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/get-items.md",
+    "patch": "--- a/generated/endpoints/get-items.md\n+++ b/generated/endpoints/get-items.md\n@@ -81,6 +81,7 @@\n       },\n       \"kind\": \"physical\",\n       \"weight_kg\": 1,\n+      \"colour\": \"red\",\n       \"download_url\": \"https://example.com\"\n     }\n   ],\n"
+   }
+  ]
+ },
+ {
+  "id": "ACME-PL18",
+  "kind": "break",
+  "category": "auth-placeholders-guides",
+  "base": "A",
+  "description": "auth prose says Basic where spec says API key (or OAuth2)",
+  "verdict": "CAUGHT",
+  "edits": [
+   {
+    "file": "generated/endpoints/get-items.md",
+    "patch": "--- a/generated/endpoints/get-items.md\n+++ b/generated/endpoints/get-items.md\n@@ -23,7 +23,7 @@\n \n ## Authentication Requirements\n \n-Authentication is required. Use OAuth 2.0 (scopes: `inventory:read`) or API key in header `X-API-Key`.\n+Authentication is required. Use HTTP Basic authentication.\n \n ## Path Parameters\n \n"
+   }
+  ]
+ }
+]

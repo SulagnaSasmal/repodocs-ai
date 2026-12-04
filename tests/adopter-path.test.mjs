@@ -74,7 +74,7 @@ function codeBlocks(text, lang) {
   return [...text.matchAll(new RegExp("```" + lang + "\\n([\\s\\S]*?)\\n```", "g"))].map((match) => match[1]);
 }
 
-const fixtures = (await fs.readdir(fixturesDirectory)).filter((file) => file.endsWith(".yaml"));
+const fixtures = (await fs.readdir(fixturesDirectory)).filter((file) => /\.(?:ya?ml|json)$/.test(file));
 
 describe.each(fixtures)("adopter path with %s", (fixture) => {
   let workDirectory;
