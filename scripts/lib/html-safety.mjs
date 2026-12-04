@@ -61,6 +61,17 @@ export function isScriptUrl(value) {
   return SCRIPT_SCHEMES.has(schemeOf(value));
 }
 
+// Where a URL is only fetched as an image or media file, a data: URL is
+// inline media: an <img> never runs script, whatever the data holds. A data:
+// URL is unsafe where a browser navigates to it or runs it (links, frames,
+// objects, forms, scripts).
+const MEDIA_SOURCES = new Set(["img", "source", "video", "audio", "track", "picture"]);
+export function isScriptUrlIn(value, tag, attribute) {
+  const scheme = schemeOf(value);
+  if (scheme === "data" && MEDIA_SOURCES.has(tag) && ["src", "srcset", "poster"].includes(attribute)) return false;
+  return SCRIPT_SCHEMES.has(scheme);
+}
+
 // Every start tag in a piece of HTML, as the browser's tokenizer reads it:
 // { tag, attributes: [{ name, value }], raw } with names lowercased and
 // values decoded.
@@ -102,9 +113,9 @@ export function unsafeHtml(html) {
     for (const { name, value } of attributes) {
       if (/^on[a-z]/.test(name)) {
         problems.push(`an inline event handler (${name} on <${tag}>)`);
-      } else if (URL_ATTRIBUTES.has(name) && isScriptUrl(value)) {
+      } else if (URL_ATTRIBUTES.has(name) && isScriptUrlIn(value, tag, name)) {
         problems.push(`a ${schemeOf(value)}: URL in ${name} on <${tag}>`);
-      } else if (SRCSET_ATTRIBUTES.has(name) && value.split(",").some((entry) => isScriptUrl(entry.trim().split(/\s+/)[0]))) {
+      } else if (SRCSET_ATTRIBUTES.has(name) && value.split(",").some((entry) => isScriptUrlIn(entry.trim().split(/\s+/)[0], tag, "srcset"))) {
         problems.push(`a script URL in ${name} on <${tag}>`);
       } else if (name === "srcdoc") {
         problems.push(`srcdoc on <${tag}>`);

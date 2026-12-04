@@ -50,8 +50,15 @@ function newAjv(spec) {
 //
 // An object that declares properties and says nothing about others is treated
 // as closed: in docs, a field the schema does not define is almost always a
-// typo or an invented field. Parts of an allOf stay open, since each part
-// lists only some of the properties.
+// typo or an invented field.
+//
+// Composition is closed once, at its root. A part (a member of an allOf, or
+// an option of a oneOf/anyOf that sits beside properties or an allOf) lists
+// only some of the properties, so it stays open; the root gets the union of
+// every property name its parts can declare and rejects anything else. This
+// is what unevaluatedProperties does in JSON Schema 2019-09 and later, written
+// so that draft-04 (OpenAPI 3.0) can check it too. A root whose parts allow
+// other properties (additionalProperties, patternProperties) stays open.
 //
 // Only components.schemas is registered with Ajv, so a $ref into it stays a
 // $ref; a $ref anywhere else (a schema inline under paths, say) is copied in
@@ -61,6 +68,37 @@ function newAjv(spec) {
 function resolveLocal(spec, ref) {
   return ref.slice(2).split("/").map((segment) => segment.replace(/~1/g, "/").replace(/~0/g, "~")).reduce((current, segment) => current?.[segment], spec);
 }
+
+// Every property name a schema can declare through its own properties and its
+// allOf, oneOf, anyOf, then and else parts, and whether any part leaves the
+// object open to other names.
+function declaredNames(node, spec, visited = new Set()) {
+  const names = new Set();
+  let open = false;
+  const visit = (current) => {
+    if (!current || typeof current !== "object" || visited.has(current)) return;
+    visited.add(current);
+    if (typeof current.$ref === "string" && current.$ref.startsWith("#/")) {
+      visit(spec ? resolveLocal(spec, current.$ref) : null);
+    }
+    if (current.additionalProperties !== undefined && current.additionalProperties !== false) open = true;
+    if (current.patternProperties || (current.unevaluatedProperties !== undefined && current.unevaluatedProperties !== false)) open = true;
+    if (current.properties && typeof current.properties === "object") {
+      for (const name of Object.keys(current.properties)) names.add(name);
+    }
+    for (const keyword of ["allOf", "oneOf", "anyOf"]) {
+      if (Array.isArray(current[keyword])) current[keyword].forEach(visit);
+    }
+    visit(current.then);
+    visit(current.else);
+  };
+  visit(node);
+  return { names, open };
+}
+
+// Whether the options of a node's oneOf/anyOf are parts of a larger object
+// (they sit beside properties or an allOf) rather than whole alternatives.
+const optionsArePartial = (node, isPart) => isPart || Boolean(node.allOf) || Boolean(node.properties && Object.keys(node.properties).length > 0);
 
 function forContext(node, context, id, seen = new Map(), partOfAllOf = false, spec = null, inlining = new Set()) {
   if (Array.isArray(node)) {
@@ -90,6 +128,8 @@ function forContext(node, context, id, seen = new Map(), partOfAllOf = false, sp
       // Annotations and ids: not needed to check values, and some hold "id" keys Ajv would misread.
     } else if (name === "allOf") {
       copy.allOf = forContext(value, context, id, seen, true, spec, inlining);
+    } else if ((name === "oneOf" || name === "anyOf") && Array.isArray(value)) {
+      copy[name] = forContext(value, context, id, seen, optionsArePartial(node, partOfAllOf), spec, inlining);
     } else if (name === "properties" && value && typeof value === "object") {
       // Property names are data, not keywords: copy each property's schema.
       copy.properties = {};
@@ -101,8 +141,27 @@ function forContext(node, context, id, seen = new Map(), partOfAllOf = false, sp
     }
   }
   const declaresProperties = node.properties && typeof node.properties === "object" && Object.keys(node.properties).length > 0;
-  if (declaresProperties && node.additionalProperties === undefined && !node.patternProperties && !node.allOf && !partOfAllOf && !node.unevaluatedProperties) {
-    copy.additionalProperties = false;
+  const composed = Boolean(node.allOf) || (declaresProperties && Boolean(node.oneOf || node.anyOf));
+  const refToPart = typeof node.$ref === "string" && partComponents(spec).has(node.$ref) && Object.keys(node).length === 1;
+  if (!partOfAllOf && node.additionalProperties === undefined && !node.patternProperties && node.unevaluatedProperties === undefined) {
+    if (declaresProperties && !composed) {
+      copy.additionalProperties = false;
+    } else if (composed || refToPart) {
+      const { names, open } = declaredNames(node, spec);
+      if (!open && names.size > 0) {
+        // draft-04 ignores keywords beside a $ref, so a bare $ref is wrapped.
+        const target = refToPart ? { allOf: [{ ...copy }] } : copy;
+        target.properties = target.properties || {};
+        for (const name of names) {
+          if (!(name in target.properties)) target.properties[name] = {};
+        }
+        target.additionalProperties = false;
+        if (refToPart) {
+          for (const key of Object.keys(copy)) delete copy[key];
+          Object.assign(copy, target);
+        }
+      }
+    }
   }
   // readOnly properties leave requests, writeOnly ones leave responses.
   const hidden = context === "request" ? "readOnly" : context === "response" ? "writeOnly" : null;
@@ -120,23 +179,54 @@ function forContext(node, context, id, seen = new Map(), partOfAllOf = false, sp
   return copy;
 }
 
+// Components used anywhere as a part (an allOf member, or an option of a
+// oneOf/anyOf beside properties or an allOf). Their registered copy stays
+// open; wherever one is used whole, the $ref is closed in place.
+const partCache = new WeakMap();
+function partComponents(spec) {
+  if (!spec || typeof spec !== "object") return new Set();
+  if (partCache.has(spec)) return partCache.get(spec);
+  const parts = new Set();
+  const visited = new Set();
+  const walk = (node, isPart = false) => {
+    if (!node || typeof node !== "object" || visited.has(node)) return;
+    visited.add(node);
+    if (Array.isArray(node.allOf)) {
+      for (const part of node.allOf) if (typeof part?.$ref === "string") parts.add(part.$ref);
+    }
+    for (const keyword of ["oneOf", "anyOf"]) {
+      if (Array.isArray(node[keyword]) && optionsArePartial(node, false)) {
+        for (const option of node[keyword]) if (typeof option?.$ref === "string") parts.add(option.$ref);
+      }
+    }
+    for (const child of Object.values(node)) walk(child);
+  };
+  walk(spec);
+  // An option of a oneOf that is itself an allOf member is a part too.
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const ref of [...parts]) {
+      const target = resolveLocal(spec, ref);
+      for (const keyword of ["oneOf", "anyOf"]) {
+        for (const option of Array.isArray(target?.[keyword]) ? target[keyword] : []) {
+          if (typeof option?.$ref === "string" && !parts.has(option.$ref)) {
+            parts.add(option.$ref);
+            grew = true;
+          }
+        }
+      }
+    }
+  }
+  partCache.set(spec, parts);
+  return parts;
+}
+
 function contextFor(spec) {
   if (!contexts.has(spec)) {
     const ajv = newAjv(spec);
     const ids = {};
-    // A component used as a part of an allOf lists only some properties of
-    // the whole, so it is never closed, wherever else it is used.
-    const allOfParts = new Set();
-    const visited = new Set();
-    const walk = (node) => {
-      if (!node || typeof node !== "object" || visited.has(node)) return;
-      visited.add(node);
-      if (Array.isArray(node.allOf)) {
-        for (const part of node.allOf) if (typeof part?.$ref === "string") allOfParts.add(part.$ref);
-      }
-      for (const child of Object.values(node)) walk(child);
-    };
-    walk(spec);
+    const allOfParts = partComponents(spec);
     for (const context of ["request", "response", "value"]) {
       ids[context] = `openapi-${context}`;
       const schemas = {};

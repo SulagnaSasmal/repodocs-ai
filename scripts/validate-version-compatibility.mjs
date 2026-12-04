@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as yaml from "js-yaml";
 import { assertPathsExist, displayPath, exitWithTargetError, parseTargets } from "./lib/cli-targets.mjs";
+import { readText } from "./lib/text-file.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -64,7 +65,7 @@ async function loadSpecs(specTargets) {
   const specs = [];
   for (const target of specTargets) {
     for (const filePath of await collectFromTarget(target, specExtensions)) {
-      const raw = await fs.readFile(filePath, "utf8");
+      const raw = await readText(filePath);
       const spec = path.extname(filePath).toLowerCase() === ".json" ? JSON.parse(raw) : yaml.load(raw, { schema: yaml.CORE_SCHEMA });
       if (spec?.openapi) {
         specs.push({ filePath, spec });
@@ -178,7 +179,10 @@ async function main() {
     return;
   }
   const specVersions = specVersionsOf(specs);
-  const allowedVersions = new Set([...specVersions, "n/a"]);
+  // "v1.2.1" and "1.2.1" name the same version: a leading v is a common way
+  // to write one, in specs and in docs alike.
+  const sameVersion = (version) => String(version).trim().replace(/^v(?=\d)/i, "");
+  const allowedVersions = new Set([...[...specVersions].map(sameVersion), "n/a"]);
   const errors = [];
   const markdownFiles = [];
   let checkedCount = 0;
@@ -189,7 +193,7 @@ async function main() {
   }
 
   for (const filePath of markdownFiles) {
-    const content = await fs.readFile(filePath, "utf8");
+    const content = await readText(filePath);
     const frontmatter = extractFrontmatter(content);
     const relativePath = displayPath(filePath, displayRoot);
 
@@ -209,7 +213,7 @@ async function main() {
       notApplicableCount += 1;
     }
 
-    if (!allowedVersions.has(version)) {
+    if (!allowedVersions.has(sameVersion(version))) {
       errors.push(`${relativePath}: api_version '${version}' does not match any known OpenAPI version`);
     }
 
@@ -220,7 +224,7 @@ async function main() {
     const sourceVersionMatch = content.match(/Source specification version:\s*([^\n]+)/);
     if (sourceVersionMatch) {
       const sourceVersion = sourceVersionMatch[1].trim();
-      if (version !== sourceVersion) {
+      if (sameVersion(version) !== sameVersion(sourceVersion)) {
         errors.push(`${relativePath}: frontmatter api_version '${version}' does not match referenced source version '${sourceVersion}'`);
       }
     }
