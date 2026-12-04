@@ -6,6 +6,7 @@ import { assertPathsExist, displayPath, exitWithTargetError, parseTargets } from
 import { constraintProblem, expandShapes as expandSharedShapes, jsonType as sharedJsonType, resolveSchema as resolveSharedSchema, valueProblems } from "./lib/schema-values.mjs";
 import { parse as parseShell } from "shell-quote";
 import { countSections, fencedCode, inlineCode, inlineCodeSpans, proseOnly, sectionRange, sectionText as markdownSection, tables as markdownTables, withoutFencedCode } from "./lib/markdown-doc.mjs";
+import { readText } from "./lib/text-file.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -66,7 +67,7 @@ async function loadSpecs(specTargets) {
   const specs = [];
 
   for (const filePath of files) {
-    const raw = await fs.readFile(filePath, "utf8");
+    const raw = await readText(filePath);
     const spec = path.extname(filePath).toLowerCase() === ".json" ? JSON.parse(raw) : yaml.load(raw, { schema: yaml.CORE_SCHEMA });
 
     if (spec?.openapi && spec?.paths) {
@@ -98,6 +99,23 @@ function extractOperation(content) {
   }
 
   return { method, url };
+}
+
+// An Endpoint URL written with the server in front of it
+// ("https://api.example.com/v1/bookings") names the route after that server.
+function withRoute(operationRef, specs) {
+  if (!operationRef || !/^https?:\/\//i.test(operationRef.url)) return operationRef;
+  const bases = specs.flatMap(({ spec }) => (spec.servers || []).map((server) =>
+    String(server.url || "").replace(/\{([^}]+)\}/g, (match, name) => String(server.variables?.[name]?.default ?? server.variables?.[name]?.enum?.[0] ?? match)).replace(/\/$/, "")))
+    .filter((base) => /^https?:\/\//i.test(base))
+    .sort((left, right) => right.length - left.length);
+  const base = bases.find((candidate) => operationRef.url.toLowerCase().startsWith(candidate.toLowerCase()));
+  if (base) return { ...operationRef, url: decodeURI(operationRef.url.slice(base.length).replace(/[?#].*$/, "")) || "/" };
+  try {
+    return { ...operationRef, url: decodeURI(new URL(operationRef.url).pathname) };
+  } catch {
+    return operationRef;
+  }
 }
 
 // Fenced code blocks in a piece of text. A fence of three or more backticks is
@@ -134,9 +152,35 @@ function curlCommands(text) {
       }
       return quote !== null;
     };
-    while ((/\\\s*$/.test(lines[index]) || openQuote(command)) && index + 1 < lines.length) {
+    // A shell continues a line only when the backslash is its last
+    // character: "\ " at the end of a line is an escaped space, and the
+    // newline after it ends the command (shellProblems reports it).
+    while ((/\\\r?$/.test(lines[index]) || openQuote(command)) && index + 1 < lines.length) {
       index += 1;
       command += `\n${lines[index]}`;
+    }
+    // A here-document ("-d @- <<'EOF'" with the body on the lines after it)
+    // is the body: it is written into the command as the quoted value of the
+    // data option that reads standard input, which is what the shell sends.
+    const heredoc = /<<(-?)\s*(['"]?)([A-Za-z_][A-Za-z0-9_]*)\2/.exec(command);
+    if (heredoc) {
+      const body = [];
+      let closed = false;
+      while (index + 1 < lines.length) {
+        index += 1;
+        const line = heredoc[1] ? lines[index].replace(/^\t+/, "") : lines[index];
+        if (line.replace(/\r$/, "") === heredoc[3]) {
+          closed = true;
+          break;
+        }
+        body.push(lines[index]);
+      }
+      const quoted = `'${body.join("\n").replace(/'/g, "'\\''")}'`;
+      command = command.replace(heredoc[0], "");
+      command = /(?:^|\s)(?:-d|--data|--data-raw|--data-binary|--json)\s+@-(?=\s|$)/.test(command)
+        ? command.replace(/((?:^|\s)(?:-d|--data|--data-raw|--data-binary|--json)\s+)@-(?=\s|$)/, `$1${quoted}`)
+        : command;
+      if (!closed) command += "\n# here-document not closed";
     }
     commands.push(command);
   }
@@ -166,22 +210,41 @@ function extractResponseJson(content) {
   }
 }
 
+// The body a curl command sends, read from the words a shell passes to curl
+// (any quoting, --json, --data-binary, a here-document), as
+// { found, value, parseError, count, file }. value may be null: a JSON body
+// of null is a body.
+function curlBody(command) {
+  const curl = parseCurl(command);
+  const bodies = curl.dataArgs.filter((argument) => argument.flag !== "--data-urlencode");
+  if (bodies.length === 0) return { found: false, count: 0 };
+  if (bodies.some((argument) => /^@/.test(argument.value) && argument.value !== "@-")) {
+    return { found: false, count: bodies.length, file: bodies.find((argument) => /^@/.test(argument.value)).value.slice(1) };
+  }
+  const text = bodies.length === 1 ? bodies[0].value : bodies.map((argument) => argument.value).join("&");
+  // A form body (a=b&c=d) is not a JSON body; the form checks read it.
+  if (!/^\s*(?:[[{"]|-?\d|true\b|false\b|null\b)/.test(text) && /^[^={}[\]"']+=/.test(text)) {
+    return { found: false, count: bodies.length, form: true };
+  }
+  try {
+    return { found: true, value: JSON.parse(text), count: bodies.length };
+  } catch {
+    return { found: true, parseError: true, count: bodies.length };
+  }
+}
+
+// The request example's JSON body: undefined when there is none, the value
+// (null included) when there is one, { __parseError } when it does not parse.
 function extractRequestJson(content) {
   const curlBlock = requestCurl(content);
   if (!curlBlock) {
-    return null;
+    return undefined;
   }
-
-  const bodyMatch = curlBlock.match(/(?:-d|--data|--data-raw)\s+'((?:[^']|'\\'')*)'\s*$/m);
-  if (!bodyMatch) {
-    return null;
-  }
-
-  try {
-    return JSON.parse(bodyMatch[1].replace(/'\\''/g, "'"));
-  } catch {
-    return { __parseError: true };
-  }
+  const body = curlBody(curlBlock);
+  if (body.file) return { __fromFile: body.file };
+  if (!body.found) return undefined;
+  if (body.parseError) return { __parseError: true, __count: body.count };
+  return body.value;
 }
 
 const parameterSections = [
@@ -213,6 +276,11 @@ function curlUrl(command) {
   if (!parsed.url) return null;
   try {
     const url = new URL(parsed.url);
+    for (const pair of parsed.urlQuery) {
+      const separator = pair.indexOf("=");
+      if (separator > 0) url.searchParams.append(pair.slice(0, separator), pair.slice(separator + 1));
+      else if (pair) url.searchParams.append(pair, "");
+    }
     if (parsed.get) {
       for (const pair of parsed.dataPairs) {
         const separator = pair.indexOf("=");
@@ -423,8 +491,48 @@ function sectionTableHeader(content, heading) {
 // it (a pipe, ;, &&, an unquoted &, a redirect or a comment). Variables stay
 // as written ("$BASE_URL/payments"), since the doc cannot know their values.
 // An unquoted * or ? in a word (a glob) is kept as the text it was.
+// $'...' (ANSI-C quoting, bash and zsh) as the single-quoted word it stands for.
+function ansiCQuoted(text) {
+  return text.replace(/\$'((?:[^'\\]|\\.)*)'/g, (match, body) => {
+    const decoded = body.replace(/\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|.)/g, (escape, code) => {
+      const simple = { n: "\n", t: "\t", r: "\r", a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
+      if (code in simple) return simple[code];
+      if (/^[xuU]/.test(code)) return String.fromCodePoint(parseInt(code.slice(1), 16));
+      if (/^[0-7]+$/.test(code)) return String.fromCharCode(parseInt(code, 8));
+      return escape;
+    });
+    return `'${decoded.replace(/'/g, "'\\''")}'`;
+  });
+}
+
+// Characters outside quotes that a shell reads differently from how they
+// look: typographic quotes are sent as part of the word, and a no-break or
+// zero-width space joins two words into one.
+function unquotedLookalikes(text) {
+  const found = new Set();
+  let quote = null;
+  for (let position = 0; position < text.length; position += 1) {
+    const character = text[position];
+    if (quote === "'") {
+      if (character === "'") quote = null;
+    } else if (quote === '"') {
+      if (character === "\\") position += 1;
+      else if (character === '"') quote = null;
+    } else if (character === "\\") {
+      position += 1;
+    } else if (character === "'" || character === '"') {
+      quote = character;
+    } else if (/[\u2018\u2019\u201C\u201D]/.test(character)) {
+      found.add("typographic quotes (\u201C \u201D or \u2018 \u2019), which a shell sends as part of the value; use straight quotes");
+    } else if (/[\u00A0\u2007\u202F\u200B\u2060\uFEFF]/.test(character)) {
+      found.add(`a no-break or zero-width space (U+${character.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}), which a shell does not treat as a space, so the words around it run together`);
+    }
+  }
+  return [...found];
+}
+
 function curlWords(text) {
-  const joined = String(text).replace(/\\\r?\n[ \t]*/g, " ");
+  const joined = ansiCQuoted(String(text).replace(/\\\r?\n[ \t]*/g, " "));
   const words = [];
   const tokens = parseShell(joined, (name) => `$${name}`);
   for (const [index, token] of tokens.entries()) {
@@ -445,17 +553,61 @@ function curlWords(text) {
   return words;
 }
 
-// A curl command a shell would cut short, as a message, or null.
-function shellCutProblem(command) {
+// What a shell would do differently from what a curl command looks like it
+// does, as phrases after "the curl command ...".
+function shellProblems(command) {
+  const problems = [];
   const cut = curlWords(command).cutAt;
-  if (!cut) return null;
-  return `has an unquoted & before '${cut.next.slice(0, 40)}'; a shell ends the command there and sends nothing after it, so put the URL in quotes`;
+  if (cut) problems.push(`has an unquoted & before '${cut.next.slice(0, 40)}'; a shell ends the command there and sends nothing after it, so put the URL in quotes`);
+  const lines = String(command).split("\n");
+  if (/\\[ \t]+\r?$/.test(lines[lines.length - 1])) {
+    problems.push("ends a line with a backslash followed by a space; a shell reads that as an escaped space, and the newline after it ends the command, so the lines below are not sent");
+  }
+  for (const lookalike of unquotedLookalikes(ansiCQuoted(command))) problems.push(`contains ${lookalike}`);
+  if (/# here-document not closed$/.test(command)) problems.push("starts a here-document that is never closed");
+  return problems;
+}
+
+// Mistakes in what a parsed curl command sends, whatever the spec says, as
+// phrases after "the curl command ...".
+// requireUrl: false for a fragment shown as plain text (```text), where a
+// spec's own prose may sketch a command without its URL.
+function curlProblems(curl, { requireUrl = true } = {}) {
+  const problems = [];
+  if (requireUrl && !curl.url && !curl.varUrl) {
+    problems.push("has no URL that could be read (expected https://... or $BASE_URL/...), so its path, server and query were not checked");
+  }
+  if (curl.head && curl.method && curl.method !== "HEAD") {
+    problems.push(`uses -I (--head) with -X ${curl.method}; -I makes curl ask for headers only, so it does not show the ${curl.method} response a reader expects`);
+  }
+  const authorization = curl.headers.get("authorization");
+  if (authorization !== undefined && /^[A-Za-z][\w-]*\s*(?:""|'')?\s*$/.test(authorization) && authorization.trim()) {
+    problems.push(`sends 'Authorization: ${authorization.trim()}' with no credential after the scheme`);
+  }
+  if (curl.basicAuth && /^:?$/.test(String(curl.basicUser ?? "").trim())) {
+    problems.push("sends empty Basic credentials (-u with no user name or password)");
+  }
+  for (const [name, count] of curl.headerCounts) {
+    if (count > 1 && ["authorization", "content-type", "accept", "host"].includes(name)) {
+      problems.push(`sends ${count} ${curl.headerNames.get(name)} headers; curl sends every one, and servers disagree on which wins`);
+    }
+  }
+  return problems;
 }
 
 // What a curl command sends: method, headers, cookies, body, Basic auth.
 function parseCurl(text) {
   const tokens = curlWords(text);
-  const result = { method: null, rawMethod: null, url: null, get: false, headers: new Map(), headerNames: new Map(), cookies: new Set(), cookiePairs: [], hasBody: false, multipart: false, basicAuth: false, formFields: [], dataPairs: [], dataArgs: [] };
+  const result = { method: null, rawMethod: null, url: null, get: false, headers: new Map(), headerNames: new Map(), headerCounts: new Map(), cookies: new Set(), cookiePairs: [], hasBody: false, multipart: false, basicAuth: false, basicUser: null, formFields: [], dataPairs: [], dataArgs: [], urlQuery: [] };
+  const addHeader = (text) => {
+    const separator = text.indexOf(":");
+    if (separator <= 0) return;
+    const name = text.slice(0, separator).trim();
+    result.headers.set(name.toLowerCase(), text.slice(separator + 1).trim());
+    result.headerNames.set(name.toLowerCase(), name);
+    result.headerCounts.set(name.toLowerCase(), (result.headerCounts.get(name.toLowerCase()) || 0) + 1);
+    if (name.toLowerCase() === "cookie") addCookies(text.slice(separator + 1));
+  };
   const addCookies = (text) => text.split(";").map((pair) => pair.trim()).filter(Boolean).forEach((pair) => {
     const separator = pair.indexOf("=");
     const name = (separator > 0 ? pair.slice(0, separator) : pair).trim();
@@ -492,27 +644,37 @@ function parseCurl(text) {
       result.method = next.toUpperCase();
       index += 1;
     } else if (token === "-H" || token === "--header") {
-      const separator = next.indexOf(":");
-      if (separator > 0) {
-        const name = next.slice(0, separator).trim();
-        result.headers.set(name.toLowerCase(), next.slice(separator + 1).trim());
-        result.headerNames.set(name.toLowerCase(), name);
-        if (name.toLowerCase() === "cookie") {
-          addCookies(next.slice(separator + 1));
-        }
-      }
+      addHeader(next);
       index += 1;
+    } else if (/^-H./.test(token)) {
+      addHeader(token.slice(2)); // -H"Name: value": curl takes a short option's value joined to it
+    } else if (token === "--oauth2-bearer") {
+      addHeader(`Authorization: Bearer ${next}`);
+      index += 1;
+    } else if (token === "--url-query") {
+      result.urlQuery.push(next.replace(/^\+/, ""));
+      index += 1;
+    } else if (token === "-I" || token === "--head") {
+      result.head = true;
     } else if (token === "-b" || token === "--cookie") {
       addCookies(next);
       index += 1;
-    } else if (/^(-d|--data|--data-raw|--data-binary|--data-urlencode|--json)$/.test(token)) {
+    } else if (/^(-d|--data|--data-raw|--data-binary|--data-urlencode|--json)$/.test(token) || /^-d./.test(token)) {
+      const joinedValue = /^-d./.test(token);
+      const value = joinedValue ? token.slice(2) : next;
       result.hasBody = true;
-      result.dataArgs.push({ flag: token, value: next });
-      if (/^[^={}[\]"']+=/.test(next) || token === "--data-urlencode") {
-        if (token === "--data-urlencode") result.dataPairs.push(next);
-        else next.split("&").forEach((pair) => result.dataPairs.push(decodeURIComponentSafe(pair)));
+      result.dataArgs.push({ flag: joinedValue ? "-d" : token, value });
+      if (joinedValue) {
+        index -= 1; // the value was part of this word
       }
-      if (token === "--json") result.headers.set("content-type", "application/json");
+      if (/^[^={}[\]"']+=/.test(value) || token === "--data-urlencode") {
+        if (token === "--data-urlencode") result.dataPairs.push(value);
+        else value.split("&").forEach((pair) => result.dataPairs.push(decodeURIComponentSafe(pair)));
+      }
+      if (token === "--json") {
+        result.headers.set("content-type", "application/json");
+        if (!result.headers.has("accept")) result.headers.set("accept", "application/json");
+      }
       index += 1;
     } else if (token === "-F" || token === "--form") {
       result.hasBody = true;
@@ -520,8 +682,13 @@ function parseCurl(text) {
       index += 1;
     } else if (token === "-u" || token === "--user") {
       result.basicAuth = true;
+      result.basicUser = next;
       index += 1;
     }
+  }
+  if (result.head && !result.method) {
+    result.method = "HEAD";
+    result.rawMethod = "HEAD";
   }
   // -G sends the data in the query string of a GET, not as a body.
   if (result.get) {
@@ -600,7 +767,12 @@ function schemaForField(spec, shapes, name) {
 function listedAllowedValues(description, specDescription = "") {
   // The generator writes: Allowed values: `a`, `b`, `c`
   // Hand-written docs also say "One of: `a`, `b` or `c`" or "Possible values: ...".
-  const matches = [...description.matchAll(/(?:Allowed values|One of|Possible values|Valid values|Accepted values)\s*:?\s*((?:`[^`]*`(?:,?\s*(?:or\s+|and\s+)?)?)+)/gi)];
+  // "at least one of `a` or `b`" is a rule about the fields, not a value list,
+  // and a list the spec's own description also contains was copied from it.
+  // "One of" counts only as a label: followed by a colon, or opening a
+  // sentence. Mid-sentence ("should contain one of `a` or `b`") it is prose.
+  const matches = [...description.matchAll(/(?:(?:Allowed values|Possible values|Valid values|Accepted values)\s*:?|(?:^|[.!?]\s+)One of\s*:?|One of\s*:)\s*((?:`[^`]*`(?:,?\s*(?:or\s+|and\s+)?)?)+)/gi)]
+    .filter((match) => !specDescription.includes(match[0].trim()));
   if (matches.length > 0) {
     return [...matches[matches.length - 1][1].matchAll(/`([^`]*)`/g)].map((match) => match[1]);
   }
@@ -929,14 +1101,28 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
 
   // Request example JSON.
   if (requestShapes.length > 0) {
-    if (!requestJson) {
-      add("request body schema exists but no JSON request example was found");
-    } else if (requestJson.__parseError !== true) {
+    if (requestJson === undefined) {
+      // A required body that is missing altogether is reported with the curl checks.
+      const sendsSomething = parseCurl(requestCurl(content)).hasBody;
+      if (sendsSomething || requestBody?.required !== true || !requestCurl(content)) {
+        add(sendsSomething
+          ? `the request example sends no JSON body, but ${specName} defines a JSON request body for ${operationRef.method} ${operationRef.url}`
+          : `the request example sends no body, but ${specName} defines a request body for ${operationRef.method} ${operationRef.url}`);
+      }
+    } else if (requestJson?.__fromFile) {
+      // A placeholder (@<file>, @path/to/...) is fine; a real path shows a
+      // reader's local file and hides the body the doc should show.
+      if (/^<[^>]+>$|^path\/to\//.test(requestJson.__fromFile)) {
+        warn(`the request example reads its body from the file '${requestJson.__fromFile}', so the body was not compared with ${specName}`);
+      } else {
+        add(`the request example reads its body from the local file '${requestJson.__fromFile}'; show the JSON body, or use a placeholder such as @<file>`);
+      }
+    } else if (requestJson?.__parseError !== true) {
       for (const message of checkJsonValue(spec, requestJson, requestSchemaJson, "", "request")) {
         add(`${message} in ${specName}`);
       }
     }
-    if (requestJson && typeof requestJson === "object" && !Array.isArray(requestJson) && requestJson.__parseError !== true) {
+    if (requestJson && typeof requestJson === "object" && !Array.isArray(requestJson) && requestJson.__parseError !== true && !requestJson.__fromFile) {
       const missingByShape = requestShapes.map((shape) => (shape.required || []).filter((key) => !(key in requestJson)));
       if (!missingByShape.some((missing) => missing.length === 0)) {
         const fewest = missingByShape.reduce((best, missing) => (missing.length < best.length ? missing : best));
@@ -972,6 +1158,10 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
   const responseProse = withoutFencedCode(sectionText(content, "Response Example") || "");
   if (successSchema && /^(?: {4}|\t)[{[]/m.test(responseProse)) {
     add(`the Response Example has an indented code block, which is not compared; put the example in a \`\`\`json block`);
+  }
+  // JSON written as HTML (<pre>, <code>) is shown but not compared.
+  if (successSchema && !codeBlocks(sectionText(content, "Response Example") || "").some((block) => block.lang === "json") && /<(?:pre|code)\b[^>]*>\s*[{[]/i.test(responseProse)) {
+    add(`the Response Example is written as HTML (<pre> or <code>), which is not compared with ${specName}; put the example in a \`\`\`json block`);
   }
   if (successSchema && sectionText(content, "Response Example") && !/^Status:\s*`?(?:\d{3}|[1-5]XX)\b/im.test(sectionText(content, "Response Example"))) {
     warn(`the Response Example has no "Status:" line, so the success status is not compared with ${specName}`);
@@ -1257,8 +1447,9 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
     warn(`the Request Example has no curl command, so the request was not compared with ${specName}`);
   }
   for (const [position, command] of allRequestCurls.entries()) {
-    const cut = shellCutProblem(command);
-    if (cut) add(`${curlCount > 1 ? `curl command ${position + 1} in ` : ""}the Request Example ${cut}`);
+    const which = `${curlCount > 1 ? `curl command ${position + 1} in ` : ""}the Request Example`;
+    for (const problem of shellProblems(command)) add(`${which} ${problem}`);
+    for (const problem of curlProblems(parseCurl(command))) add(`${which} ${problem}`);
   }
   // Every curl in the Request Example calls this operation; the first is
   // compared in full, the others by method and path.
@@ -1364,10 +1555,13 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
     // Cookies: the spec's cookie parameters and any API key kept in a cookie.
     const cookieParameters = specParameters.filter((parameter) => parameter.in === "cookie");
     const securityCookies = new Set(inUse.filter((scheme) => scheme.type === "apiKey" && scheme.in === "cookie").map((scheme) => scheme.name));
+    // A spec that defines the Cookie header as a header parameter (as Ory
+    // Kratos does) leaves the cookie names to that header's description.
+    const cookieHeaderDefined = specParameters.some((parameter) => parameter.in === "header" && String(parameter.name).toLowerCase() === "cookie");
     for (const { name, value } of curl.cookiePairs) {
       const parameter = cookieParameters.find((candidate) => candidate.name === name);
       if (!parameter) {
-        if (!securityCookies.has(name)) add(`the request example sends cookie '${name}', which ${specName} does not define for ${subject}`);
+        if (!securityCookies.has(name) && !cookieHeaderDefined) add(`the request example sends cookie '${name}', which ${specName} does not define for ${subject}`);
         continue;
       }
       const problem = parameterValueProblem(spec, parameter, value);
@@ -1463,16 +1657,19 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
       add(`request example calls ${exampleUrl.origin}${exampleUrl.pathname}, which is not under any server in ${specName} (${bases.join(", ")})`);
     } else {
       const basePath = base ? new URL(base).pathname.replace(/\/$/, "") : "";
-      const examplePath = decodeURIComponent(exampleUrl.pathname).slice(basePath.length) || "/";
-      if (!routePattern(match.route).test(examplePath)) {
+      // Segments are split before they are decoded: a path parameter value
+      // may hold an encoded slash ("heads%2Ffeature-a" for {ref}).
+      const rawPath = exampleUrl.pathname.slice(basePath.length) || "/";
+      const examplePath = decodeURIComponentSafe(rawPath);
+      if (!routePattern(match.route).test(rawPath)) {
         add(`request example path ${examplePath} does not match ${match.route}`);
       } else {
         // Path parameter values against their schemas.
         const names = (match.route.match(/\{([^}]+)\}/g) || []).map((entry) => entry.slice(1, -1));
-        const capture = new RegExp(`^${match.route.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(/\\\{[^}]+\\\}|\{[^}]+\}/g, "([^/]+)")}$`).exec(examplePath);
+        const capture = new RegExp(`^${match.route.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(/\\\{[^}]+\\\}|\{[^}]+\}/g, "([^/]+)")}$`).exec(rawPath);
         names.forEach((name, position) => {
           const parameter = specParameters.find((candidate) => candidate.in === "path" && candidate.name === name);
-          const value = capture?.[position + 1];
+          const value = capture?.[position + 1] === undefined ? undefined : decodeURIComponentSafe(capture[position + 1]);
           if (parameter && value !== undefined) {
             const problem = parameterValueProblem(spec, parameter, value);
             if (problem) add(`path parameter '${name}' ${problem}`);
@@ -1604,8 +1801,10 @@ function guideCurlErrors(content, relativePath, specs, skipSection = null) {
   const blocksHere = fencedCode(content).filter((block) => outsideSkip(block.start));
   for (const block of blocksHere) {
     for (const command of curlCommands(block.body)) {
-      const cut = shellCutProblem(command);
-      if (cut) errors.push(`${relativePath}: the curl command '${command.split("\n")[0].slice(0, 60)}' ${cut}`);
+      const shellBlock = /^(?:bash|sh|shell|zsh|console|terminal|curl|shell-session|)$/i.test(block.lang || "");
+      for (const problem of [...shellProblems(command), ...curlProblems(parseCurl(command), { requireUrl: shellBlock && block.lang !== "" })]) {
+        errors.push(`${relativePath}: the curl command '${command.split("\n")[0].slice(0, 60)}' ${problem}`);
+      }
       const curl = parseCurl(command);
       const method = (curl.method || (curl.hasBody ? "POST" : "GET")).toLowerCase();
       for (const { filePath, spec } of specs) {
@@ -1682,7 +1881,8 @@ function guideCurlErrors(content, relativePath, specs, skipSection = null) {
   // warning, since prose may name another API.
   const prose = withoutFencedCode(content).replace(/^---\n[\s\S]*?\n---\n/, "");
   for (const [, verb, named] of prose.matchAll(/\b(GET|POST|PUT|PATCH|DELETE)\s+`?(\/[A-Za-z0-9_\-./{}]+)`?/g)) {
-    const route = named.replace(/[.,;:]+$/, "");
+    // A trailing slash names the same resource ("/admin/identities/").
+    const route = named.replace(/[.,;:]+$/, "").replace(/(.)\/$/, "$1");
     // Only paths that look like this API's: the same first segment, or one
     // close to it ("/payment" for "/payments").
     const firstSegment = route.split("/")[1] || "";
@@ -1768,7 +1968,11 @@ function guideRequestErrors(spec, specName, pathItem, operation, subject, comman
   if (!requestBody?.content && curl.hasBody) {
     errors.push(`sends a body, but ${specName} defines no request body for it`);
   }
-  const jsonArgument = curl.dataArgs.find((argument) => /^\s*[[{]/.test(argument.value));
+  const bodyArguments = curl.dataArgs.filter((argument) => argument.flag !== "--data-urlencode" && !/^@/.test(argument.value));
+  const jsonArgument = bodyArguments.length === 1 && /^\s*(?:[[{]|null\s*$)/.test(bodyArguments[0].value) ? bodyArguments[0] : null;
+  if (bodyArguments.length > 1 && bodyArguments.some((argument) => /^\s*[[{]/.test(argument.value))) {
+    errors.push(`passes ${bodyArguments.length} data options; curl joins them with & into one body, which is not valid JSON`);
+  }
   const bodySchema = jsonSchemaOf(requestBody?.content);
   if (jsonArgument && bodySchema) {
     let body;
@@ -1870,9 +2074,9 @@ async function main() {
   }
 
   for (const filePath of markdownFiles) {
-    const content = await fs.readFile(filePath, "utf8");
+    const content = await readText(filePath);
     const relativePath = displayPath(filePath, displayRoot);
-    const operationRef = extractOperation(content);
+    const operationRef = withRoute(extractOperation(content), specs);
 
     if (!operationRef) {
       if (/^# API Overview/m.test(content)) {
@@ -1912,7 +2116,9 @@ async function main() {
     }
 
     if (requestJson?.__parseError) {
-      errors.push(`${relativePath}: request example body is not valid JSON`);
+      errors.push(requestJson.__count > 1
+        ? `${relativePath}: the request example passes ${requestJson.__count} data options; curl joins them with & into one body, which is not valid JSON`
+        : `${relativePath}: request example body is not valid JSON`);
       continue;
     }
 

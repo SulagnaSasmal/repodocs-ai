@@ -12,5 +12,8 @@ A corpus folder holds:
 | Corpus | Source | Cases |
 | --- | --- | --- |
 | `velo-v1.2.6` | The v1.2.6 release check: the Velo Payments API and the synthetic ledger spec | 572 (460 caught, 25 warn-only, 10 missed, 72 legitimate, 5 controls) |
+| `acme-v2.0.0` | The v2.0.0 release check's cases on its hand-written Acme spec (mixed OAuth2, API key, Basic and Bearer auth), frozen after the 2.0.1 fixes | 73 (63 caught, 2 warn-only, 8 legitimate) |
+
+The v2.0.0 release check also ran 332 cases on the Train Travel API. That spec is licensed CC BY-NC-SA, so neither it nor docs generated from it are kept here; `tests/fixtures/probes/rail-tickets.yaml` reproduces the patterns those cases found, and `tests/release-check-200.test.mjs` checks them.
 
 To freeze a new release check, export its cases in this format, add the folder, and add an entry to the `corpora` list in the test.

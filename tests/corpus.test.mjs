@@ -36,6 +36,15 @@ const corpora = [
       A: { spec: "tests/fixtures/third-party/velo-payments.yaml", folders: ["generated", "docs"] },
       B: { spec: "tests/fixtures/probes/ledger-features.json", folders: ["generated"] }
     }
+  },
+  {
+    // The v2.0.0 release check's cases on its hand-written Acme spec. Its
+    // Train Travel cases are not kept (that spec is CC BY-NC-SA); the
+    // patterns they found are in tests/release-check-200.test.mjs.
+    name: "acme-v2.0.0",
+    bases: {
+      A: { spec: "tests/fixtures/probes/acme-inventory.yaml", folders: ["generated"] }
+    }
   }
 ];
 

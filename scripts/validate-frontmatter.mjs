@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as yaml from "js-yaml";
 import { assertPathsExist, displayPath, exitWithTargetError, parseTargets } from "./lib/cli-targets.mjs";
+import { readText } from "./lib/text-file.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -87,7 +88,7 @@ async function main() {
   const errors = [];
 
   for (const filePath of markdownFiles) {
-    const content = await fs.readFile(filePath, "utf8");
+    const content = await readText(filePath);
     const frontmatter = extractFrontmatter(content);
     const relativePath = displayPath(filePath, displayRoot);
 

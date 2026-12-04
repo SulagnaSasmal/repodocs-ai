@@ -28,7 +28,9 @@ export const MAX_CHECK_DEPTH = 10;
 const contexts = new WeakMap(); // spec -> { ajv, ids: {request, response, value} }
 
 function newAjv(spec) {
-  const Ajv = String(spec?.openapi || "").startsWith("3.1") ? Ajv2020 : Ajv04;
+  // 3.0 uses JSON Schema draft-04 rules with OpenAPI extensions; 3.1 and
+  // later use JSON Schema 2020-12.
+  const Ajv = /^3\.(?:[1-9]|\d{2,})/.test(String(spec?.openapi || "")) ? Ajv2020 : Ajv04;
   const ajv = new Ajv({
     strict: false, // OpenAPI adds keywords (example, discriminator, xml, x-*) that JSON Schema does not have
     allErrors: true,
@@ -50,8 +52,15 @@ function newAjv(spec) {
 //
 // An object that declares properties and says nothing about others is treated
 // as closed: in docs, a field the schema does not define is almost always a
-// typo or an invented field. Parts of an allOf stay open, since each part
-// lists only some of the properties.
+// typo or an invented field.
+//
+// Composition is closed once, at its root. A part (a member of an allOf, or
+// an option of a oneOf/anyOf that sits beside properties or an allOf) lists
+// only some of the properties, so it stays open; the root gets the union of
+// every property name its parts can declare and rejects anything else. This
+// is what unevaluatedProperties does in JSON Schema 2019-09 and later, written
+// so that draft-04 (OpenAPI 3.0) can check it too. A root whose parts allow
+// other properties (additionalProperties, patternProperties) stays open.
 //
 // Only components.schemas is registered with Ajv, so a $ref into it stays a
 // $ref; a $ref anywhere else (a schema inline under paths, say) is copied in
@@ -61,6 +70,37 @@ function newAjv(spec) {
 function resolveLocal(spec, ref) {
   return ref.slice(2).split("/").map((segment) => segment.replace(/~1/g, "/").replace(/~0/g, "~")).reduce((current, segment) => current?.[segment], spec);
 }
+
+// Every property name a schema can declare through its own properties and its
+// allOf, oneOf, anyOf, then and else parts, and whether any part leaves the
+// object open to other names.
+function declaredNames(node, spec, visited = new Set()) {
+  const names = new Set();
+  let open = false;
+  const visit = (current) => {
+    if (!current || typeof current !== "object" || visited.has(current)) return;
+    visited.add(current);
+    if (typeof current.$ref === "string" && current.$ref.startsWith("#/")) {
+      visit(spec ? resolveLocal(spec, current.$ref) : null);
+    }
+    if (current.additionalProperties !== undefined && current.additionalProperties !== false) open = true;
+    if (current.patternProperties || (current.unevaluatedProperties !== undefined && current.unevaluatedProperties !== false)) open = true;
+    if (current.properties && typeof current.properties === "object") {
+      for (const name of Object.keys(current.properties)) names.add(name);
+    }
+    for (const keyword of ["allOf", "oneOf", "anyOf"]) {
+      if (Array.isArray(current[keyword])) current[keyword].forEach(visit);
+    }
+    visit(current.then);
+    visit(current.else);
+  };
+  visit(node);
+  return { names, open };
+}
+
+// Whether the options of a node's oneOf/anyOf are parts of a larger object
+// (they sit beside properties or an allOf) rather than whole alternatives.
+const optionsArePartial = (node, isPart) => isPart || Boolean(node.allOf) || Boolean(node.properties && Object.keys(node.properties).length > 0);
 
 function forContext(node, context, id, seen = new Map(), partOfAllOf = false, spec = null, inlining = new Set()) {
   if (Array.isArray(node)) {
@@ -90,6 +130,8 @@ function forContext(node, context, id, seen = new Map(), partOfAllOf = false, sp
       // Annotations and ids: not needed to check values, and some hold "id" keys Ajv would misread.
     } else if (name === "allOf") {
       copy.allOf = forContext(value, context, id, seen, true, spec, inlining);
+    } else if ((name === "oneOf" || name === "anyOf") && Array.isArray(value)) {
+      copy[name] = forContext(value, context, id, seen, optionsArePartial(node, partOfAllOf), spec, inlining);
     } else if (name === "properties" && value && typeof value === "object") {
       // Property names are data, not keywords: copy each property's schema.
       copy.properties = {};
@@ -100,9 +142,34 @@ function forContext(node, context, id, seen = new Map(), partOfAllOf = false, sp
       copy[name] = forContext(value, context, id, seen, false, spec, inlining);
     }
   }
+  // OpenAPI 3.0 nullable with an enum that leaves null out: 3.0.3 reads the
+  // enum as excluding null, but the field is nullable on purpose and real
+  // APIs (GitHub's, among others) return null there, so null is allowed.
+  if (node.nullable === true && Array.isArray(copy.enum) && !copy.enum.includes(null)) {
+    copy.enum = [...copy.enum, null];
+  }
   const declaresProperties = node.properties && typeof node.properties === "object" && Object.keys(node.properties).length > 0;
-  if (declaresProperties && node.additionalProperties === undefined && !node.patternProperties && !node.allOf && !partOfAllOf && !node.unevaluatedProperties) {
-    copy.additionalProperties = false;
+  const composed = Boolean(node.allOf) || (declaresProperties && Boolean(node.oneOf || node.anyOf));
+  const refToPart = typeof node.$ref === "string" && partComponents(spec).has(node.$ref) && Object.keys(node).length === 1;
+  if (!partOfAllOf && node.additionalProperties === undefined && !node.patternProperties && node.unevaluatedProperties === undefined) {
+    if (declaresProperties && !composed) {
+      copy.additionalProperties = false;
+    } else if (composed || refToPart) {
+      const { names, open } = declaredNames(node, spec);
+      if (!open && names.size > 0) {
+        // draft-04 ignores keywords beside a $ref, so a bare $ref is wrapped.
+        const target = refToPart ? { allOf: [{ ...copy }] } : copy;
+        target.properties = target.properties || {};
+        for (const name of names) {
+          if (!(name in target.properties)) target.properties[name] = {};
+        }
+        target.additionalProperties = false;
+        if (refToPart) {
+          for (const key of Object.keys(copy)) delete copy[key];
+          Object.assign(copy, target);
+        }
+      }
+    }
   }
   // readOnly properties leave requests, writeOnly ones leave responses.
   const hidden = context === "request" ? "readOnly" : context === "response" ? "writeOnly" : null;
@@ -120,23 +187,62 @@ function forContext(node, context, id, seen = new Map(), partOfAllOf = false, sp
   return copy;
 }
 
+// Components used anywhere as a part (an allOf member, or an option of a
+// oneOf/anyOf beside properties or an allOf). Their registered copy stays
+// open; wherever one is used whole, the $ref is closed in place.
+const partCache = new WeakMap();
+function partComponents(spec) {
+  if (!spec || typeof spec !== "object") return new Set();
+  if (partCache.has(spec)) return partCache.get(spec);
+  const parts = new Set();
+  const visited = new Set();
+  const walk = (node, isPart = false) => {
+    if (!node || typeof node !== "object" || visited.has(node)) return;
+    visited.add(node);
+    if (Array.isArray(node.allOf)) {
+      for (const part of node.allOf) {
+        if (typeof part?.$ref === "string") parts.add(part.$ref);
+        // An inline allOf member holding a oneOf/anyOf: its options are parts too.
+        for (const keyword of ["oneOf", "anyOf"]) {
+          for (const option of Array.isArray(part?.[keyword]) ? part[keyword] : []) {
+            if (typeof option?.$ref === "string") parts.add(option.$ref);
+          }
+        }
+      }
+    }
+    for (const keyword of ["oneOf", "anyOf"]) {
+      if (Array.isArray(node[keyword]) && optionsArePartial(node, false)) {
+        for (const option of node[keyword]) if (typeof option?.$ref === "string") parts.add(option.$ref);
+      }
+    }
+    for (const child of Object.values(node)) walk(child);
+  };
+  walk(spec);
+  // An option of a oneOf that is itself an allOf member is a part too.
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const ref of [...parts]) {
+      const target = resolveLocal(spec, ref);
+      for (const keyword of ["oneOf", "anyOf"]) {
+        for (const option of Array.isArray(target?.[keyword]) ? target[keyword] : []) {
+          if (typeof option?.$ref === "string" && !parts.has(option.$ref)) {
+            parts.add(option.$ref);
+            grew = true;
+          }
+        }
+      }
+    }
+  }
+  partCache.set(spec, parts);
+  return parts;
+}
+
 function contextFor(spec) {
   if (!contexts.has(spec)) {
     const ajv = newAjv(spec);
     const ids = {};
-    // A component used as a part of an allOf lists only some properties of
-    // the whole, so it is never closed, wherever else it is used.
-    const allOfParts = new Set();
-    const visited = new Set();
-    const walk = (node) => {
-      if (!node || typeof node !== "object" || visited.has(node)) return;
-      visited.add(node);
-      if (Array.isArray(node.allOf)) {
-        for (const part of node.allOf) if (typeof part?.$ref === "string") allOfParts.add(part.$ref);
-      }
-      for (const child of Object.values(node)) walk(child);
-    };
-    walk(spec);
+    const allOfParts = partComponents(spec);
     for (const context of ["request", "response", "value"]) {
       ids[context] = `openapi-${context}`;
       const schemas = {};
@@ -270,28 +376,57 @@ function describe(error, kind, prefix) {
 // oneOf/anyOf: an example fits if it fits any one option, as far as docs are
 // concerned (OpenAPI examples often fit several options of a oneOf that has
 // no discriminator). Only the errors of the option it fits best are kept.
-function bestOptionErrors(errors) {
+//
+// Each failed choice is settled by checking the value against every option
+// on its own: Ajv reports errors inside a $ref with paths relative to the
+// referenced schema, so the errors cannot be told apart by schema path. Any
+// error an option produced is dropped, and the best option's errors are put
+// back. The best option is the one with the fewest errors that will be shown
+// (reportable), so an option is not chosen for its quiet failures, such as
+// a missing required field in a response.
+const optionValidators = new WeakMap();
+function optionErrors(ajv, option, data, instancePath, reportable) {
+  if (!option || typeof option !== "object") return [];
+  if (!optionValidators.has(option)) {
+    let validate = null;
+    try {
+      validate = ajv.compile(option);
+    } catch {
+      validate = null;
+    }
+    optionValidators.set(option, validate);
+  }
+  const validate = optionValidators.get(option);
+  if (!validate || validate(data)) return [];
+  const errors = (validate.errors || []).map((error) => ({ ...error, instancePath: `${instancePath}${error.instancePath}` }));
+  return bestOptionErrors(errors, reportable, ajv);
+}
+
+const signature = (error) => `${error.instancePath}|${error.keyword}|${JSON.stringify(error.params)}`;
+
+function bestOptionErrors(errors, reportable = () => true, ajv = null) {
   const choiceFailures = errors.filter((error) => (error.keyword === "oneOf" || error.keyword === "anyOf"));
   let kept = errors.filter((error) => error.keyword !== "oneOf" && error.keyword !== "anyOf");
-  // Sort deepest choice first so nested choices are resolved before their parents.
-  choiceFailures.sort((left, right) => right.schemaPath.length - left.schemaPath.length);
+  // Deepest choice first, so nested choices are resolved before their parents.
+  choiceFailures.sort((left, right) => right.instancePath.length - left.instancePath.length || right.schemaPath.length - left.schemaPath.length);
   for (const failure of choiceFailures) {
+    const options = Array.isArray(failure.schema) ? failure.schema : null;
+    if (!ajv || !options) continue;
+    const perOption = options.map((option) => optionErrors(ajv, option, failure.data, failure.instancePath, reportable));
+    const produced = new Set(perOption.flat().map(signature));
+    // Errors an option produced, under any path.
+    const withinChoice = (error) => produced.has(signature(error)) && (error.instancePath === failure.instancePath || error.instancePath.startsWith(`${failure.instancePath}/`));
+    kept = kept.filter((error) => !withinChoice(error));
     if (failure.keyword === "oneOf" && failure.params?.passingSchemas) {
-      // It matched more than one option: fine for an example. Drop the option errors too.
-      const prefix = failure.schemaPath.replace(/\/oneOf$/, "/oneOf/");
-      kept = kept.filter((error) => !error.schemaPath.startsWith(prefix));
-      continue;
+      continue; // it fits more than one option: fine for an example
     }
-    const prefix = failure.schemaPath.replace(/\/(?:oneOf|anyOf)$/, (match) => `${match}/`);
-    const byOption = new Map();
-    for (const error of kept) {
-      if (!error.schemaPath.startsWith(prefix)) continue;
-      const option = error.schemaPath.slice(prefix.length).split("/")[0];
-      byOption.set(option, [...(byOption.get(option) || []), error]);
+    if (perOption.some((list) => list.length === 0)) {
+      continue; // fits an option once nested choices are settled
     }
-    if (byOption.size === 0) continue;
-    const best = [...byOption.values()].reduce((winner, candidate) => (candidate.length < winner.length ? candidate : winner));
-    kept = kept.filter((error) => !error.schemaPath.startsWith(prefix) || best.includes(error));
+    const weight = (list) => list.filter(reportable).length;
+    const best = perOption.reduce((winner, candidate) => (weight(candidate) < weight(winner) ? candidate : winner));
+    const already = new Set(kept.map(signature));
+    kept.push(...best.filter((error) => !already.has(signature(error))));
   }
   return kept;
 }
@@ -310,7 +445,8 @@ export function schemaProblems(spec, value, schema, kind, prefix = "") {
     return [];
   }
   const messages = [];
-  for (const error of bestOptionErrors(validate.errors || [])) {
+  const reportable = (error) => !(error.keyword === "required" && (kind !== "request" || error.instancePath === ""));
+  for (const error of bestOptionErrors(validate.errors || [], reportable, contextFor(spec).ajv)) {
     if (depthOf(error.instancePath) >= MAX_CHECK_DEPTH) continue;
     if (error.keyword === "required" && (kind !== "request" || error.instancePath === "")) continue;
     const message = describe(error, kind, prefix);

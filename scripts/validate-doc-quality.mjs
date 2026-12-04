@@ -3,7 +3,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertPathsExist, displayPath, exitWithTargetError, parseTargets } from "./lib/cli-targets.mjs";
 import { brokenTables, fencedCode, headingLikeParagraphs, headings, htmlNodes, indentedCode, lineOf, linkTargets, proseOnly, tables } from "./lib/markdown-doc.mjs";
-import { browserUrl, hasElements, isScriptUrl, remoteImages, schemeOf, unsafeHtml } from "./lib/html-safety.mjs";
+import { attrListProblems, browserUrl, hasElements, isScriptUrl, mdxProblems, remoteImages, schemeOf, unsafeHtml } from "./lib/html-safety.mjs";
+import { readText } from "./lib/text-file.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -236,7 +237,7 @@ async function loadTemplateText() {
   const descriptions = new Set();
   const headingsByComponent = new Map();
   for (const file of templateFiles) {
-    const text = await fs.readFile(file, "utf8");
+    const text = await readText(file);
     const frontmatter = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
     const description = frontmatter?.[1].match(/^description:\s*"?(.+?)"?\s*$/m)?.[1];
     const component = frontmatter?.[1].match(/^component:\s*"?([^"\n]+?)"?\s*$/m)?.[1];
@@ -269,7 +270,7 @@ async function ownersRegistryFor(filePath) {
       return registryCache.get(candidate);
     }
     try {
-      const text = await fs.readFile(candidate, "utf8");
+      const text = await readText(candidate);
       const owners = new Set([...text.matchAll(/^\|\s*`([a-z0-9][a-z0-9-]*)`\s*\|/gm)].map((match) => match[1]));
       const registry = { path: candidate, owners };
       registryCache.set(candidate, registry);
@@ -333,7 +334,7 @@ async function main() {
   const templateText = targets.userMode ? await loadTemplateText() : { instructionLines: new Set(), descriptions: new Set(), headingsByComponent: new Map() };
 
   for (const filePath of markdownFiles) {
-    const content = await fs.readFile(filePath, "utf8");
+    const content = await readText(filePath);
     const relativePath = displayPath(filePath, displayRoot);
     const lines = extractLines(content);
 
@@ -396,8 +397,13 @@ async function main() {
 
       // Required section headings (prefix match). The Response section is
       // needed to compare the doc with the spec; the others are warnings.
+      // Headings are read from the syntax tree as plain text, in any case:
+      // "## **Request Example**", "## Request example" and a setext heading
+      // all name the section.
+      const levelTwo = headings(content).filter((heading) => heading.depth === 2).map((heading) => heading.text.toLowerCase());
+      const hasHeading = (title) => levelTwo.some((text) => text.startsWith(title.toLowerCase()));
       for (const { prefix, label } of requiredEndpointSectionPrefixes) {
-        const found = lines.some((line) => line.startsWith(prefix));
+        const found = hasHeading(prefix.replace(/^##\s+/, "").trim());
         if (!found) {
           (label === "Response" ? errors : warnings).push(
             `${relativePath}: missing required section '${label}' ` +
@@ -407,13 +413,7 @@ async function main() {
       }
 
       // Example section — accepts multiple naming conventions
-      const hasExample = lines.some(
-        (line) =>
-          line.startsWith("## Code Example") ||
-          line.startsWith("## Example") ||
-          line.startsWith("## Request Example") ||
-          line.startsWith("## Examples")
-      );
+      const hasExample = ["Code Example", "Example", "Request Example", "Examples"].some(hasHeading);
       if (!hasExample) {
         errors.push(
           `${relativePath}: missing required section 'Code Example' ` +
@@ -453,22 +453,27 @@ async function main() {
     // A sanitizer that strips tags can put a split tag back together
     // ("<scr<script>ipt>" becomes "<script>"), so the literal text is refused
     // even where a browser alone would not run it.
+    unsafe.push(...attrListProblems(prose), ...mdxProblems(prose));
     if (/<\s*script\b/i.test(prose)) unsafe.push("<script>");
     if (/<\s*iframe\b/i.test(prose)) unsafe.push("<iframe>");
+    // An image is fetched, never run or navigated to, so a data: image is
+    // inline media; a data: link is still refused.
+    const inlineImage = (url, isImage) => isImage && schemeOf(url) === "data";
     for (const link of linkTargets(content)) {
-      if (isScriptUrl(link.url)) {
+      if (isScriptUrl(link.url) && !inlineImage(link.url, link.type === "image")) {
         unsafe.push(`a ${schemeOf(link.url)}: Markdown ${link.type === "image" ? "image" : "link"}`);
       }
     }
     // Markdown renderers differ on what makes a link: CommonMark refuses a
     // destination with a tab in it, Python-Markdown (MkDocs) may not. Anything
     // written as a link target counts, however a renderer reads it.
+    const decodeTarget = (target) => target.replace(/&#x([0-9a-f]+);?/gi, (match, hex) => String.fromCodePoint(parseInt(hex, 16))).replace(/&#(\d+);?/g, (match, decimal) => String.fromCodePoint(Number(decimal))).replace(/&colon;/gi, ":").replace(/[\t ]/g, "");
     const writtenTargets = [
-      ...[...prose.matchAll(/\]\(\s*<?([^)>\s]*(?:[\t ][^)>\s]*)*)/g)].map((match) => match[1]),
-      ...[...prose.matchAll(/^\s{0,3}\[[^\]]+\]:\s*<?(\S+)/gm)].map((match) => match[1])
-    ].map((target) => target.replace(/&#x([0-9a-f]+);?/gi, (match, hex) => String.fromCodePoint(parseInt(hex, 16))).replace(/&#(\d+);?/g, (match, decimal) => String.fromCodePoint(Number(decimal))).replace(/&colon;/gi, ":").replace(/[\t ]/g, ""));
-    for (const target of writtenTargets) {
-      if (isScriptUrl(target)) unsafe.push(`a ${schemeOf(target)}: Markdown link`);
+      ...[...prose.matchAll(/(!?)\[(?:[^\]\\]|\\.)*\]\(\s*<?([^)>\s]*(?:[\t ][^)>\s]*)*)/g)].map((match) => ({ target: decodeTarget(match[2]), image: match[1] === "!" })),
+      ...[...prose.matchAll(/^\s{0,3}\[[^\]]+\]:\s*<?(\S+)/gm)].map((match) => ({ target: decodeTarget(match[1]), image: false }))
+    ];
+    for (const { target, image } of writtenTargets) {
+      if (isScriptUrl(target) && !inlineImage(target, image)) unsafe.push(`a ${schemeOf(target)}: Markdown link`);
     }
     // An image from another site loads when the page is viewed (a tracking pixel).
     if (remoteImages(prose).length > 0) {
@@ -492,7 +497,11 @@ async function main() {
     // no script URLs.
     const frontmatterText = content.match(/^---\r?\n([\s\S]*?)\r?\n---/)?.[1] || "";
     const frontmatterValues = frontmatterText.split(/\r?\n/).map((line) => line.replace(/^\s*(?:-\s+)?[A-Za-z_][\w-]*\s*:\s?/, "").trim().replace(/^(["'])([\s\S]*)\1$/, "$2"));
-    const scriptValue = (value) => /^(?:javascript|vbscript|livescript)\s*:/i.test(browserUrl(value)) || /^data:[a-z]+\/[a-z0-9.+-]+/i.test(browserUrl(value)) || /[\s"'](?:javascript|vbscript)\s*:/i.test(value);
+    // A value is dangerous where a theme uses it as a URL (the whole value) or
+    // renders it as Markdown (a link or autolink inside it). Words such as
+    // "javascript: links" in a sentence are text.
+    const markdownTargets = (value) => [...value.matchAll(/\]\(\s*<?([^)>\s]+)/g), ...value.matchAll(/<([a-z][a-z0-9+.-]*:[^>\s]+)>/gi)].map((match) => match[1]);
+    const scriptValue = (value) => /^(?:javascript|vbscript|livescript)\s*:/i.test(browserUrl(value)) || /^data:[a-z]+\/[a-z0-9.+-]+/i.test(browserUrl(value)) || markdownTargets(value).some((target) => isScriptUrl(target));
     const htmlValue = (value) => unsafeHtml(value).length > 0 || (/<\s*(?:a|img)\b/i.test(value) && hasElements(value));
     if (frontmatterValues.some((value) => htmlValue(value) || scriptValue(value))) {
       unsafe.push("HTML or a script URL in the frontmatter");
@@ -544,6 +553,16 @@ async function main() {
     if (placeholderValueCount > 0) {
       warnings.push(
         `${relativePath}: ${placeholderValueCount} example value(s) are the placeholder "value". Add examples to the spec or edit the doc before publication`
+      );
+    }
+
+    // Filler values left from a tool or a quick edit: Swagger UI's default
+    // "string", and foo, bar, baz, qux. A field that names a type ("type":
+    // "string") is not counted.
+    const fillers = [...codeOnly.matchAll(/"([^"]*)":\s*"(string|foo|bar|baz|qux)"/g)].filter((match) => !/^(?:type|format|kind|data_?type|value_?type|schema_?type)$/i.test(match[1]));
+    if (fillers.length > 0) {
+      warnings.push(
+        `${relativePath}: ${fillers.length} example value(s) look like filler (${[...new Set(fillers.map((match) => `"${match[2]}"`))].join(", ")} for ${[...new Set(fillers.map((match) => match[1]))].slice(0, 5).join(", ")}). Use realistic values before publication`
       );
     }
 
