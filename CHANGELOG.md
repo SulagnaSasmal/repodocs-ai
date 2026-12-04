@@ -4,6 +4,47 @@ This changelog tracks product-facing changes to RepoDocs AI.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.0.1] - 2026-12-05
+
+Fixes from the v2.0.0 release check, which ran 425 cases on five specs (Ory Kratos, Ory Hydra, GitHub REST with 1,288 operations, the Train Travel API and a hand-written Acme spec). Fresh docs generated from all of them now pass every check, including the markdownlint step of the CI workflow `init` writes.
+
+### Changed
+
+- **validate runs a fifth check, Markdown style:** the rules of the nearest `.markdownlint.json` above the docs, with markdownlint 0.42 (the version markdownlint-cli 0.50.1 uses), so a doc that passes `validate` also passes the CI lint step. Before, docs could pass `validate` and still fail that step. With no config above the docs, the check warns that style was not checked.
+- **generate writes lint-clean docs:** spec descriptions copied into the docs are brought in line with the docs repository's `.markdownlint.json` (or the one `init` writes) as each doc is written. markdownlint's own fixes apply, an emphasis-only paragraph loses its emphasis, and two blockquotes in a row are kept apart.
+- **Unsafe HTML:** a `data:` URL in an image or media source is inline media and allowed; it is still an error in a link, frame, object or form. Words such as "javascript: links" in a frontmatter sentence are text; a script URL as a whole frontmatter value, or as a Markdown link target inside one, is an error.
+- **Section headings** are matched as plain text in any case, so `## Request example` and `## **Request Example**` name the section.
+- **api_version** accepts a leading `v` (`v2.4.0` for `2.4.0`).
+
+### Fixed
+
+- **allOf responses:** an undefined or misspelt field in a response whose schema is an `allOf` is reported, as it already was in requests and plain objects. A composition is closed once, at its root, with every property its parts declare. A base plus `oneOf` variants (`allOf: [Base, oneOf: [A, B]]`) no longer rejects the base fields, and the generator keeps the variant fields.
+- **curl request bodies** are read from the words a shell passes to curl, not from a line pattern. `--json`, `--data-binary`, double quotes, `$'...'`, a here-document, an option after the body, and `| jq` or `&&` after the command all work, and a wrong body is reported by field instead of "no JSON request example was found". A JSON body of `null` is a body.
+- **New curl errors:** no readable URL, typographic quotes, a no-break or zero-width space outside quotes, a backslash followed by a space at the end of a line, an `Authorization` scheme with no credential, empty `-u` credentials, two data options (curl joins them with `&`), two `Authorization` headers, and `-I` with another method. `-H"..."` with no space, `--oauth2-bearer` and `--url-query` are read.
+- **Windows line endings:** files are read through one reader that drops a UTF-8 byte order mark and turns CRLF into LF, so a checkout with `core.autocrlf=true` validates like any other.
+- **Generated docs on real specs:**
+  - An empty `info.version` gives `api_version: "unversioned"`, with a warning, instead of docs that all fail.
+  - A parameter takes a same-named request or response field as its example only when the value fits the parameter's schema, so no `[object Object]` appears in a URL.
+  - A path value with an encoded slash (`{ref}` = `heads%2Fwinter`) matches its route.
+  - A nullable field whose enum leaves out `null` accepts `null`.
+  - A header parameter named `Cookie` defines the cookies sent with it.
+  - "One of" counts as a list of allowed values only when it is a label, not mid-sentence.
+  - Errors in a `oneOf`/`anyOf` name the option the example fits best.
+  - Auth prose for a requirement with two schemes beside another requirement is numbered: "(1) both A and B; (2) C".
+- **More unsafe HTML found:** attributes added through MkDocs attr_list (`{: onclick="..." }`), MDX `import` and `export` lines and `{expressions}` that call code, and CSS that loads a URL through an escape (`u\72l(`) or `image-set()`.
+- **A Response Example written as `<pre><code>`** is an error, since it is not compared with the spec.
+- **An Endpoint URL written with the server in front** (`https://api.example.com/v1/bookings`) is read as its route.
+- **Filler example values** (`"string"`, `"foo"`, `"bar"`, `"baz"`, `"qux"`) are warned about, like `"value"`.
+- **OpenAPI 3.2** specs are read with the 3.1 schema rules; before, they fell back to the 3.0 rules. The README now says 3.2 is read.
+- `init` points to `schema/owners-registry.md`, not `owners.json`, and the README's version badge follows the latest release.
+
+### Added
+
+- A second regression corpus, `acme-v2.0.0`: the release check's 73 cases on its Acme spec, replayed in CI.
+- `tests/release-check-200.test.mjs`, with an original probe spec (`tests/fixtures/probes/rail-tickets.yaml`) that reproduces the patterns the Train Travel cases found. That spec is licensed CC BY-NC-SA, so it is not kept in the repository.
+- Ory Kratos and Ory Hydra (Apache 2.0) join the adopter tests, which now generate and validate docs from thirteen third-party specs, and a small spec with the GitHub REST patterns the release check found joins the release-check tests.
+- A request body read from a real local file (`-d @/etc/passwd`) is an error, as an uploaded file already was; a placeholder such as `@<file>` gets a warning that the body was not compared.
+
 ## [2.0.0] - 2026-11-29
 
 Every release check from 1.1.0 to 1.2.7 found new gaps, and most of them traced back to the same cause: the checks read schemas, Markdown, HTML and shell commands with hand-written rules, so each new trick needed a new rule. 2.0.0 replaces those rules with the standard parsers and validators a docs site, a browser and a shell actually use, keeps every case the release checks wrote as a regression corpus that CI replays, and moves releases to a tag-driven workflow that verifies before it publishes.
