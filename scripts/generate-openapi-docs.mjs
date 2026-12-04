@@ -2,7 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as yaml from "js-yaml";
-import { conformValue, exampleFor, includeProperty as includeForMode, resolveSchema as resolveSharedSchema } from "./lib/schema-values.mjs";
+import { conformValue, exampleFor, includeProperty as includeForMode, resolveSchema as resolveSharedSchema, valueProblems } from "./lib/schema-values.mjs";
 import { splitByFences } from "./lib/markdown-blocks.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -1108,16 +1108,20 @@ function buildParameterExampleValue(spec, operation, parameter) {
     return schemaExample;
   }
 
+  // A same-named field of the request or response is used only when its
+  // value fits the parameter's own schema: "owner" the path segment is a
+  // string even when "owner" in the response is a user object.
+  const fitsParameter = (value) => value !== undefined && (!parameter.schema || valueProblems(spec, value, [parameter.schema], "request").length === 0);
   const requestSchema = requestMedia(operation)?.media?.schema;
   const requestMatch = findNamedPropertyExample(spec, requestSchema, parameter.name);
-  if (requestMatch !== undefined) {
+  if (fitsParameter(requestMatch)) {
     return requestMatch;
   }
 
   for (const response of Object.values(operation.responses || {})) {
     const responseSchema = pickMedia(resolveReference(spec, response)?.content)?.media?.schema;
     const responseMatch = findNamedPropertyExample(spec, responseSchema, parameter.name);
-    if (responseMatch !== undefined) {
+    if (fitsParameter(responseMatch)) {
       return responseMatch;
     }
   }
@@ -1256,8 +1260,17 @@ function firstSecurityRequirement(spec, operation) {
   return securityRequirements.find((requirement) => requirement && Object.keys(requirement).length > 0) || null;
 }
 
+// info.version as the docs write it. Some specs leave it empty and fill it in
+// at release (Ory Kratos and Hydra do); the docs then say "unversioned",
+// which the version check accepts for that spec, instead of an empty value
+// that fails every doc.
+export const UNVERSIONED = "unversioned";
+function specVersion(spec) {
+  return normalizeText(spec.info?.version, "") || UNVERSIONED;
+}
+
 function buildApiOverview(spec, serviceName, owner) {
-  const version = normalizeText(spec.info?.version, "v1");
+  const version = specVersion(spec);
   const description = normalizeText(spec.info?.description, "Generated API overview from an OpenAPI specification");
   const baseUrl = serverUrl(spec, "Needs SME input");
   const securityImpact = pickAllowedValue(normalizeText(spec.info?.["x-security-impact"]), new Set(["low", "medium", "high"]), "medium");
@@ -1622,7 +1635,10 @@ async function main() {
   const serviceName = toSlug(normalizeText(spec.info?.title, "generated-api"));
   const ownerFlagIndex = args.indexOf("--owner");
   const owner = (ownerFlagIndex > -1 ? args[ownerFlagIndex + 1] : undefined) || process.env.REPODOCS_OWNER || "unassigned";
-  const apiVersion = normalizeText(spec.info?.version, "v1");
+  const apiVersion = specVersion(spec);
+  if (apiVersion === UNVERSIONED) {
+    console.warn(`${path.basename(inputPath)}: info.version is empty, so the docs say api_version: "${UNVERSIONED}". Set info.version in the spec to name the version.`);
+  }
   const outputDirectory = outputArg
     ? path.resolve(baseDirectory, outputArg)
     : path.join(baseDirectory, "generated", serviceName);

@@ -78,9 +78,9 @@ async function loadSpecs(specTargets) {
 function specVersionsOf(specs) {
   const versions = new Set();
   for (const { spec } of specs) {
-    if (typeof spec?.info?.version === "string") {
-      versions.add(spec.info.version.trim());
-    }
+    // A spec with no version: the generator writes "unversioned" for it.
+    const version = typeof spec?.info?.version === "string" ? spec.info.version.trim() : "";
+    versions.add(version || "unversioned");
   }
   return versions;
 }

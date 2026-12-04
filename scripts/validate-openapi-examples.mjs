@@ -746,7 +746,12 @@ function schemaForField(spec, shapes, name) {
 function listedAllowedValues(description, specDescription = "") {
   // The generator writes: Allowed values: `a`, `b`, `c`
   // Hand-written docs also say "One of: `a`, `b` or `c`" or "Possible values: ...".
-  const matches = [...description.matchAll(/(?:Allowed values|One of|Possible values|Valid values|Accepted values)\s*:?\s*((?:`[^`]*`(?:,?\s*(?:or\s+|and\s+)?)?)+)/gi)];
+  // "at least one of `a` or `b`" is a rule about the fields, not a value list,
+  // and a list the spec's own description also contains was copied from it.
+  // "One of" counts only as a label: followed by a colon, or opening a
+  // sentence. Mid-sentence ("should contain one of `a` or `b`") it is prose.
+  const matches = [...description.matchAll(/(?:(?:Allowed values|Possible values|Valid values|Accepted values)\s*:?|(?:^|[.!?]\s+)One of\s*:?|One of\s*:)\s*((?:`[^`]*`(?:,?\s*(?:or\s+|and\s+)?)?)+)/gi)]
+    .filter((match) => !specDescription.includes(match[0].trim()));
   if (matches.length > 0) {
     return [...matches[matches.length - 1][1].matchAll(/`([^`]*)`/g)].map((match) => match[1]);
   }
@@ -1519,10 +1524,13 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
     // Cookies: the spec's cookie parameters and any API key kept in a cookie.
     const cookieParameters = specParameters.filter((parameter) => parameter.in === "cookie");
     const securityCookies = new Set(inUse.filter((scheme) => scheme.type === "apiKey" && scheme.in === "cookie").map((scheme) => scheme.name));
+    // A spec that defines the Cookie header as a header parameter (as Ory
+    // Kratos does) leaves the cookie names to that header's description.
+    const cookieHeaderDefined = specParameters.some((parameter) => parameter.in === "header" && String(parameter.name).toLowerCase() === "cookie");
     for (const { name, value } of curl.cookiePairs) {
       const parameter = cookieParameters.find((candidate) => candidate.name === name);
       if (!parameter) {
-        if (!securityCookies.has(name)) add(`the request example sends cookie '${name}', which ${specName} does not define for ${subject}`);
+        if (!securityCookies.has(name) && !cookieHeaderDefined) add(`the request example sends cookie '${name}', which ${specName} does not define for ${subject}`);
         continue;
       }
       const problem = parameterValueProblem(spec, parameter, value);
@@ -1618,16 +1626,19 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
       add(`request example calls ${exampleUrl.origin}${exampleUrl.pathname}, which is not under any server in ${specName} (${bases.join(", ")})`);
     } else {
       const basePath = base ? new URL(base).pathname.replace(/\/$/, "") : "";
-      const examplePath = decodeURIComponent(exampleUrl.pathname).slice(basePath.length) || "/";
-      if (!routePattern(match.route).test(examplePath)) {
+      // Segments are split before they are decoded: a path parameter value
+      // may hold an encoded slash ("heads%2Ffeature-a" for {ref}).
+      const rawPath = exampleUrl.pathname.slice(basePath.length) || "/";
+      const examplePath = decodeURIComponentSafe(rawPath);
+      if (!routePattern(match.route).test(rawPath)) {
         add(`request example path ${examplePath} does not match ${match.route}`);
       } else {
         // Path parameter values against their schemas.
         const names = (match.route.match(/\{([^}]+)\}/g) || []).map((entry) => entry.slice(1, -1));
-        const capture = new RegExp(`^${match.route.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(/\\\{[^}]+\\\}|\{[^}]+\}/g, "([^/]+)")}$`).exec(examplePath);
+        const capture = new RegExp(`^${match.route.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(/\\\{[^}]+\\\}|\{[^}]+\}/g, "([^/]+)")}$`).exec(rawPath);
         names.forEach((name, position) => {
           const parameter = specParameters.find((candidate) => candidate.in === "path" && candidate.name === name);
-          const value = capture?.[position + 1];
+          const value = capture?.[position + 1] === undefined ? undefined : decodeURIComponentSafe(capture[position + 1]);
           if (parameter && value !== undefined) {
             const problem = parameterValueProblem(spec, parameter, value);
             if (problem) add(`path parameter '${name}' ${problem}`);
@@ -1839,7 +1850,8 @@ function guideCurlErrors(content, relativePath, specs, skipSection = null) {
   // warning, since prose may name another API.
   const prose = withoutFencedCode(content).replace(/^---\n[\s\S]*?\n---\n/, "");
   for (const [, verb, named] of prose.matchAll(/\b(GET|POST|PUT|PATCH|DELETE)\s+`?(\/[A-Za-z0-9_\-./{}]+)`?/g)) {
-    const route = named.replace(/[.,;:]+$/, "");
+    // A trailing slash names the same resource ("/admin/identities/").
+    const route = named.replace(/[.,;:]+$/, "").replace(/(.)\/$/, "$1");
     // Only paths that look like this API's: the same first segment, or one
     // close to it ("/payment" for "/payments").
     const firstSegment = route.split("/")[1] || "";

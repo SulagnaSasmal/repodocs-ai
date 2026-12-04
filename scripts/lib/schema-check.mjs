@@ -140,6 +140,12 @@ function forContext(node, context, id, seen = new Map(), partOfAllOf = false, sp
       copy[name] = forContext(value, context, id, seen, false, spec, inlining);
     }
   }
+  // OpenAPI 3.0 nullable with an enum that leaves null out: 3.0.3 reads the
+  // enum as excluding null, but the field is nullable on purpose and real
+  // APIs (GitHub's, among others) return null there, so null is allowed.
+  if (node.nullable === true && Array.isArray(copy.enum) && !copy.enum.includes(null)) {
+    copy.enum = [...copy.enum, null];
+  }
   const declaresProperties = node.properties && typeof node.properties === "object" && Object.keys(node.properties).length > 0;
   const composed = Boolean(node.allOf) || (declaresProperties && Boolean(node.oneOf || node.anyOf));
   const refToPart = typeof node.$ref === "string" && partComponents(spec).has(node.$ref) && Object.keys(node).length === 1;
@@ -360,28 +366,57 @@ function describe(error, kind, prefix) {
 // oneOf/anyOf: an example fits if it fits any one option, as far as docs are
 // concerned (OpenAPI examples often fit several options of a oneOf that has
 // no discriminator). Only the errors of the option it fits best are kept.
-function bestOptionErrors(errors) {
+//
+// Each failed choice is settled by checking the value against every option
+// on its own: Ajv reports errors inside a $ref with paths relative to the
+// referenced schema, so the errors cannot be told apart by schema path. Any
+// error an option produced is dropped, and the best option's errors are put
+// back. The best option is the one with the fewest errors that will be shown
+// (reportable), so an option is not chosen for its quiet failures, such as
+// a missing required field in a response.
+const optionValidators = new WeakMap();
+function optionErrors(ajv, option, data, instancePath, reportable) {
+  if (!option || typeof option !== "object") return [];
+  if (!optionValidators.has(option)) {
+    let validate = null;
+    try {
+      validate = ajv.compile(option);
+    } catch {
+      validate = null;
+    }
+    optionValidators.set(option, validate);
+  }
+  const validate = optionValidators.get(option);
+  if (!validate || validate(data)) return [];
+  const errors = (validate.errors || []).map((error) => ({ ...error, instancePath: `${instancePath}${error.instancePath}` }));
+  return bestOptionErrors(errors, reportable, ajv);
+}
+
+const signature = (error) => `${error.instancePath}|${error.keyword}|${JSON.stringify(error.params)}`;
+
+function bestOptionErrors(errors, reportable = () => true, ajv = null) {
   const choiceFailures = errors.filter((error) => (error.keyword === "oneOf" || error.keyword === "anyOf"));
   let kept = errors.filter((error) => error.keyword !== "oneOf" && error.keyword !== "anyOf");
-  // Sort deepest choice first so nested choices are resolved before their parents.
-  choiceFailures.sort((left, right) => right.schemaPath.length - left.schemaPath.length);
+  // Deepest choice first, so nested choices are resolved before their parents.
+  choiceFailures.sort((left, right) => right.instancePath.length - left.instancePath.length || right.schemaPath.length - left.schemaPath.length);
   for (const failure of choiceFailures) {
+    const options = Array.isArray(failure.schema) ? failure.schema : null;
+    if (!ajv || !options) continue;
+    const perOption = options.map((option) => optionErrors(ajv, option, failure.data, failure.instancePath, reportable));
+    const produced = new Set(perOption.flat().map(signature));
+    // Errors an option produced, under any path.
+    const withinChoice = (error) => produced.has(signature(error)) && (error.instancePath === failure.instancePath || error.instancePath.startsWith(`${failure.instancePath}/`));
+    kept = kept.filter((error) => !withinChoice(error));
     if (failure.keyword === "oneOf" && failure.params?.passingSchemas) {
-      // It matched more than one option: fine for an example. Drop the option errors too.
-      const prefix = failure.schemaPath.replace(/\/oneOf$/, "/oneOf/");
-      kept = kept.filter((error) => !error.schemaPath.startsWith(prefix));
-      continue;
+      continue; // it fits more than one option: fine for an example
     }
-    const prefix = failure.schemaPath.replace(/\/(?:oneOf|anyOf)$/, (match) => `${match}/`);
-    const byOption = new Map();
-    for (const error of kept) {
-      if (!error.schemaPath.startsWith(prefix)) continue;
-      const option = error.schemaPath.slice(prefix.length).split("/")[0];
-      byOption.set(option, [...(byOption.get(option) || []), error]);
+    if (perOption.some((list) => list.length === 0)) {
+      continue; // fits an option once nested choices are settled
     }
-    if (byOption.size === 0) continue;
-    const best = [...byOption.values()].reduce((winner, candidate) => (candidate.length < winner.length ? candidate : winner));
-    kept = kept.filter((error) => !error.schemaPath.startsWith(prefix) || best.includes(error));
+    const weight = (list) => list.filter(reportable).length;
+    const best = perOption.reduce((winner, candidate) => (weight(candidate) < weight(winner) ? candidate : winner));
+    const already = new Set(kept.map(signature));
+    kept.push(...best.filter((error) => !already.has(signature(error))));
   }
   return kept;
 }
@@ -400,7 +435,8 @@ export function schemaProblems(spec, value, schema, kind, prefix = "") {
     return [];
   }
   const messages = [];
-  for (const error of bestOptionErrors(validate.errors || [])) {
+  const reportable = (error) => !(error.keyword === "required" && (kind !== "request" || error.instancePath === ""));
+  for (const error of bestOptionErrors(validate.errors || [], reportable, contextFor(spec).ajv)) {
     if (depthOf(error.instancePath) >= MAX_CHECK_DEPTH) continue;
     if (error.keyword === "required" && (kind !== "request" || error.instancePath === "")) continue;
     const message = describe(error, kind, prefix);
