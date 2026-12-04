@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import * as yaml from "js-yaml";
 import { conformValue, exampleFor, includeProperty as includeForMode, resolveSchema as resolveSharedSchema, valueProblems } from "./lib/schema-values.mjs";
 import { splitByFences } from "./lib/markdown-blocks.mjs";
+import { defaultLintConfig, fixMarkdown, lintConfigFor } from "./lib/markdown-lint.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1594,7 +1595,17 @@ async function refuseSymlink(target) {
   }
 }
 
-async function writeOutput(filePath, content) {
+// Generated Markdown is brought in line with the markdownlint rules the docs
+// repository's CI lint step uses (its .markdownlint.json, or the one init
+// writes), since spec descriptions copied into the docs often break them.
+function lintClean(filePath, content) {
+  if (!filePath.endsWith(".md")) return content;
+  const config = lintConfigFor(path.dirname(filePath))?.config || defaultLintConfig();
+  return fixMarkdown(content, config);
+}
+
+async function writeOutput(filePath, rawContent) {
+  const content = lintClean(filePath, rawContent);
   await refuseSymlink(filePath);
   const { O_WRONLY, O_CREAT, O_TRUNC, O_NOFOLLOW = 0 } = (await import("node:fs")).constants;
   const handle = await fs.open(filePath, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o644);

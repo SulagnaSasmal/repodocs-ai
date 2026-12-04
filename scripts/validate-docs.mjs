@@ -16,7 +16,8 @@ const checks = [
   { name: "Frontmatter", script: "validate-frontmatter.mjs" },
   { name: "Structure and quality", script: "validate-doc-quality.mjs" },
   { name: "OpenAPI examples", script: "validate-openapi-examples.mjs" },
-  { name: "API versions", script: "validate-version-compatibility.mjs" }
+  { name: "API versions", script: "validate-version-compatibility.mjs" },
+  { name: "Markdown style", script: "validate-markdown-style.mjs" }
 ];
 
 let targets;

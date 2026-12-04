@@ -103,7 +103,7 @@ describe.each(fixtures)("adopter path with %s", (fixture) => {
   it("passes validate:docs with every check run and none skipped or failed", () => {
     expect(validateOutput).not.toContain("[FAIL]");
     expect(validateOutput).not.toContain("[SKIP]");
-    expect(validateOutput).toMatch(/^4 checks: (?!.*(?:skipped|failed)).*passed.*\.$/m);
+    expect(validateOutput).toMatch(/^5 checks: (?!.*(?:skipped|failed)).*passed.*\.$/m);
   });
 
   it("writes docs that pass the markdownlint step of the CI workflow init writes", async () => {
@@ -248,6 +248,6 @@ describe.each(fixtures)("adopter path with %s", (fixture) => {
     expect(pinned).toBeTruthy();
     const script = step.replace(pinned, `node "${path.join(repoRoot, "bin", "repodocs.mjs")}"`);
     const { stdout } = await execFileAsync("bash", ["-c", script], { cwd: docsRepo });
-    expect(stdout).toMatch(/^4 checks: (?!.*(?:skipped|failed)).*passed.*\.$/m);
+    expect(stdout).toMatch(/^5 checks: (?!.*(?:skipped|failed)).*passed.*\.$/m);
   });
 });
