@@ -28,7 +28,9 @@ export const MAX_CHECK_DEPTH = 10;
 const contexts = new WeakMap(); // spec -> { ajv, ids: {request, response, value} }
 
 function newAjv(spec) {
-  const Ajv = String(spec?.openapi || "").startsWith("3.1") ? Ajv2020 : Ajv04;
+  // 3.0 uses JSON Schema draft-04 rules with OpenAPI extensions; 3.1 and
+  // later use JSON Schema 2020-12.
+  const Ajv = /^3\.(?:[1-9]|\d{2,})/.test(String(spec?.openapi || "")) ? Ajv2020 : Ajv04;
   const ajv = new Ajv({
     strict: false, // OpenAPI adds keywords (example, discriminator, xml, x-*) that JSON Schema does not have
     allErrors: true,
@@ -198,7 +200,15 @@ function partComponents(spec) {
     if (!node || typeof node !== "object" || visited.has(node)) return;
     visited.add(node);
     if (Array.isArray(node.allOf)) {
-      for (const part of node.allOf) if (typeof part?.$ref === "string") parts.add(part.$ref);
+      for (const part of node.allOf) {
+        if (typeof part?.$ref === "string") parts.add(part.$ref);
+        // An inline allOf member holding a oneOf/anyOf: its options are parts too.
+        for (const keyword of ["oneOf", "anyOf"]) {
+          for (const option of Array.isArray(part?.[keyword]) ? part[keyword] : []) {
+            if (typeof option?.$ref === "string") parts.add(option.$ref);
+          }
+        }
+      }
     }
     for (const keyword of ["oneOf", "anyOf"]) {
       if (Array.isArray(node[keyword]) && optionsArePartial(node, false)) {

@@ -72,6 +72,17 @@ export function isScriptUrlIn(value, tag, attribute) {
   return SCRIPT_SCHEMES.has(scheme);
 }
 
+// Whether a CSS value loads a URL or runs code. CSS escapes are decoded
+// first, as a browser decodes them ("u\72l(" is "url("), and image-set()
+// loads URLs without url().
+export function cssLoadsUrl(value) {
+  const decoded = String(value)
+    .replace(/\\([0-9a-fA-F]{1,6})\s?/g, (match, hex) => String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff) || 0xfffd))
+    .replace(/\\(.)/g, "$1")
+    .replace(/\/\*[\s\S]*?\*\//g, "");
+  return /url\s*\(|image-set\s*\(|image\s*\(|cross-fade\s*\(|element\s*\(|expression\s*\(|@import|behavior\s*:|-moz-binding|javascript:/i.test(decoded);
+}
+
 // Every start tag in a piece of HTML, as the browser's tokenizer reads it:
 // { tag, attributes: [{ name, value }], raw } with names lowercased and
 // values decoded.
@@ -119,7 +130,7 @@ export function unsafeHtml(html) {
         problems.push(`a script URL in ${name} on <${tag}>`);
       } else if (name === "srcdoc") {
         problems.push(`srcdoc on <${tag}>`);
-      } else if (name === "style" && /url\s*\(|expression\s*\(|@import/i.test(value)) {
+      } else if (name === "style" && cssLoadsUrl(value)) {
         problems.push(`a style attribute that loads a URL (on <${tag}>)`);
       } else if (name === "http-equiv") {
         problems.push(`http-equiv on <${tag}>`);
@@ -147,6 +158,43 @@ export function remoteImages(html) {
 }
 
 // Whether a piece of text holds any HTML start tag at all, as a browser reads it.
+// MkDocs attr_list ({: onclick="..." } after a link or paragraph) adds the
+// attributes to the HTML element it follows, so they are checked as if they
+// were written on a tag. Only the attr_list form is read: "{: ...}", or
+// "{ ... }" holding #id, .class or key=value, so a {name} placeholder is not.
+export function attrListProblems(text) {
+  const problems = [];
+  for (const match of String(text).matchAll(/\{(:?)[ \t]*([^{}\n]*)\}/g)) {
+    const body = match[2];
+    if (!match[1] && !/(?:^|\s)(?:[#.][\w-]|[\w:-]+\s*=)/.test(body)) continue;
+    const attributes = [...body.matchAll(/([A-Za-z_:][\w:.-]*)\s*=\s*("[^"]*"|'[^']*'|[^\s}]+)/g)]
+      .map(([, name, value]) => `${name}=${/^["']/.test(value) ? value : JSON.stringify(value)}`);
+    if (attributes.length === 0) continue;
+    for (const problem of unsafeHtml(`<span ${attributes.join(" ")}>`)) {
+      problems.push(`${problem.replace(/ on <span>/, "")} in a MkDocs attr_list ({:${body.trim().slice(0, 40)}})`);
+    }
+  }
+  return [...new Set(problems)];
+}
+
+// Lines and expressions an MDX renderer (Docusaurus reads .md files as MDX
+// by default) compiles to JavaScript that runs when the page is built or
+// viewed: top-level import and export lines, and {expressions} that call or
+// reach something ("{fetch(...)}", "{document.cookie}").
+export function mdxProblems(text) {
+  const problems = [];
+  if (/^(?:export|import)\s+(?:const|let|var|function|default|class|async|\{|\*|[\w$]+\s*(?:,|from\b))/m.test(text)) {
+    problems.push("an MDX import or export line");
+  }
+  for (const match of String(text).matchAll(/\{([^{}\n]*)\}/g)) {
+    if (/^:/.test(match[1]) || /(?:^|\s)(?:[#.][\w-]|[\w:-]+\s*=\s*["'\w])/.test(match[1]) && !/[()]/.test(match[1])) continue;
+    if (/[\w$\]]\s*\(|=>|\b(?:document|window|globalThis|eval|fetch|import|require|process)\b/.test(match[1])) {
+      problems.push(`an MDX expression ({${match[1].trim().slice(0, 40)}})`);
+    }
+  }
+  return [...new Set(problems)];
+}
+
 export function hasElements(text) {
   return startTags(text).length > 0;
 }

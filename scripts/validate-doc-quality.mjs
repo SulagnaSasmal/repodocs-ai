@@ -3,7 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertPathsExist, displayPath, exitWithTargetError, parseTargets } from "./lib/cli-targets.mjs";
 import { brokenTables, fencedCode, headingLikeParagraphs, headings, htmlNodes, indentedCode, lineOf, linkTargets, proseOnly, tables } from "./lib/markdown-doc.mjs";
-import { browserUrl, hasElements, isScriptUrl, remoteImages, schemeOf, unsafeHtml } from "./lib/html-safety.mjs";
+import { attrListProblems, browserUrl, hasElements, isScriptUrl, mdxProblems, remoteImages, schemeOf, unsafeHtml } from "./lib/html-safety.mjs";
 import { readText } from "./lib/text-file.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -397,8 +397,13 @@ async function main() {
 
       // Required section headings (prefix match). The Response section is
       // needed to compare the doc with the spec; the others are warnings.
+      // Headings are read from the syntax tree as plain text, in any case:
+      // "## **Request Example**", "## Request example" and a setext heading
+      // all name the section.
+      const levelTwo = headings(content).filter((heading) => heading.depth === 2).map((heading) => heading.text.toLowerCase());
+      const hasHeading = (title) => levelTwo.some((text) => text.startsWith(title.toLowerCase()));
       for (const { prefix, label } of requiredEndpointSectionPrefixes) {
-        const found = lines.some((line) => line.startsWith(prefix));
+        const found = hasHeading(prefix.replace(/^##\s+/, "").trim());
         if (!found) {
           (label === "Response" ? errors : warnings).push(
             `${relativePath}: missing required section '${label}' ` +
@@ -408,13 +413,7 @@ async function main() {
       }
 
       // Example section — accepts multiple naming conventions
-      const hasExample = lines.some(
-        (line) =>
-          line.startsWith("## Code Example") ||
-          line.startsWith("## Example") ||
-          line.startsWith("## Request Example") ||
-          line.startsWith("## Examples")
-      );
+      const hasExample = ["Code Example", "Example", "Request Example", "Examples"].some(hasHeading);
       if (!hasExample) {
         errors.push(
           `${relativePath}: missing required section 'Code Example' ` +
@@ -454,6 +453,7 @@ async function main() {
     // A sanitizer that strips tags can put a split tag back together
     // ("<scr<script>ipt>" becomes "<script>"), so the literal text is refused
     // even where a browser alone would not run it.
+    unsafe.push(...attrListProblems(prose), ...mdxProblems(prose));
     if (/<\s*script\b/i.test(prose)) unsafe.push("<script>");
     if (/<\s*iframe\b/i.test(prose)) unsafe.push("<iframe>");
     // An image is fetched, never run or navigated to, so a data: image is
@@ -553,6 +553,16 @@ async function main() {
     if (placeholderValueCount > 0) {
       warnings.push(
         `${relativePath}: ${placeholderValueCount} example value(s) are the placeholder "value". Add examples to the spec or edit the doc before publication`
+      );
+    }
+
+    // Filler values left from a tool or a quick edit: Swagger UI's default
+    // "string", and foo, bar, baz, qux. A field that names a type ("type":
+    // "string") is not counted.
+    const fillers = [...codeOnly.matchAll(/"([^"]*)":\s*"(string|foo|bar|baz|qux)"/g)].filter((match) => !/^(?:type|format|kind|data_?type|value_?type|schema_?type)$/i.test(match[1]));
+    if (fillers.length > 0) {
+      warnings.push(
+        `${relativePath}: ${fillers.length} example value(s) look like filler (${[...new Set(fillers.map((match) => `"${match[2]}"`))].join(", ")} for ${[...new Set(fillers.map((match) => match[1]))].slice(0, 5).join(", ")}). Use realistic values before publication`
       );
     }
 

@@ -588,9 +588,10 @@ function summarizeSecuritySchemes(spec, securityRequirements, { brief = false } 
       summaries.push(parts[0]);
     } else if (parts.length > 1) {
       // Several schemes in one requirement must all be sent together.
+      const trimmed = parts.map((part) => part.replace(/[.\s]+$/, ""));
       summaries.push(brief
-        ? `all of these together: ${parts.map((part) => part.replace(/[.\s]+$/, "")).join("; ")}`
-        : `all of these are required together:\n\n${parts.map((part) => `- ${part.replace(/[.\s]+$/, "")}.`).join("\n")}`);
+        ? (trimmed.length === 2 ? `both ${trimmed[0]} and ${trimmed[1]}` : `all of ${trimmed.slice(0, -1).join(", ")} and ${trimmed[trimmed.length - 1]}`)
+        : `all of these are required together:\n\n${trimmed.map((part) => `- ${part}.`).join("\n")}`);
     }
   }
 
@@ -611,6 +612,11 @@ function buildAuthenticationText(spec, operation, pathItem = null) {
     return "Authentication is required. Validate the exact scheme against the source OpenAPI file.";
   }
 
+  // A requirement with several schemes inside a choice of requirements is
+  // numbered, so "A and B, or C" cannot be read as "A and (B or C)".
+  if (summaries.length > 1 && summaries.some((summary) => /^(?:both|all of) /.test(summary))) {
+    return `Authentication is required. Use one of these options: ${summaries.map((summary, index) => `(${index + 1}) ${summary}`).join("; ")}.`;
+  }
   return `Authentication is required. Use ${summaries.join(" or ")}.`;
 }
 

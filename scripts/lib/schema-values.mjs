@@ -69,9 +69,25 @@ export function expandShapes(spec, schema, depth = 0) {
   if (!resolved || depth > 6) {
     return [];
   }
-  const variants = !resolved.properties ? (resolved.oneOf || resolved.anyOf) : null;
+  const variants = resolved.oneOf || resolved.anyOf;
   if (Array.isArray(variants) && variants.length > 0) {
-    return variants.flatMap((variant) => expandShapes(spec, variant, depth + 1));
+    const expanded = variants.flatMap((variant) => expandShapes(spec, variant, depth + 1));
+    if (!resolved.properties || Object.keys(resolved.properties).length === 0) {
+      return expanded;
+    }
+    // Base properties beside the choice (allOf [base, oneOf [...]], or
+    // properties next to a oneOf): each shape is the base plus the fields
+    // one option adds. A field both define keeps the base's schema, which is
+    // the one a Request Body table documents; an option that narrows it (a
+    // smaller enum, say) is still checked against the full schema by Ajv.
+    const { oneOf, anyOf, ...base } = resolved;
+    return expanded.map((variant) => ({
+      ...variant,
+      ...base,
+      type: base.type || variant.type,
+      properties: { ...(variant.properties || {}), ...(base.properties || {}) },
+      required: [...new Set([...(base.required || []), ...(variant.required || [])])]
+    }));
   }
   return [resolved];
 }

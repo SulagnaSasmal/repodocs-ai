@@ -101,6 +101,23 @@ function extractOperation(content) {
   return { method, url };
 }
 
+// An Endpoint URL written with the server in front of it
+// ("https://api.example.com/v1/bookings") names the route after that server.
+function withRoute(operationRef, specs) {
+  if (!operationRef || !/^https?:\/\//i.test(operationRef.url)) return operationRef;
+  const bases = specs.flatMap(({ spec }) => (spec.servers || []).map((server) =>
+    String(server.url || "").replace(/\{([^}]+)\}/g, (match, name) => String(server.variables?.[name]?.default ?? server.variables?.[name]?.enum?.[0] ?? match)).replace(/\/$/, "")))
+    .filter((base) => /^https?:\/\//i.test(base))
+    .sort((left, right) => right.length - left.length);
+  const base = bases.find((candidate) => operationRef.url.toLowerCase().startsWith(candidate.toLowerCase()));
+  if (base) return { ...operationRef, url: decodeURI(operationRef.url.slice(base.length).replace(/[?#].*$/, "")) || "/" };
+  try {
+    return { ...operationRef, url: decodeURI(new URL(operationRef.url).pathname) };
+  } catch {
+    return operationRef;
+  }
+}
+
 // Fenced code blocks in a piece of text. A fence of three or more backticks is
 // closed by a fence at least as long, so content with ``` inside stays whole.
 function codeBlocks(text) {
@@ -205,6 +222,10 @@ function curlBody(command) {
     return { found: false, count: bodies.length, file: bodies.find((argument) => /^@/.test(argument.value)).value.slice(1) };
   }
   const text = bodies.length === 1 ? bodies[0].value : bodies.map((argument) => argument.value).join("&");
+  // A form body (a=b&c=d) is not a JSON body; the form checks read it.
+  if (!/^\s*(?:[[{"]|-?\d|true\b|false\b|null\b)/.test(text) && /^[^={}[\]"']+=/.test(text)) {
+    return { found: false, count: bodies.length, form: true };
+  }
   try {
     return { found: true, value: JSON.parse(text), count: bodies.length };
   } catch {
@@ -1089,7 +1110,13 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
           : `the request example sends no body, but ${specName} defines a request body for ${operationRef.method} ${operationRef.url}`);
       }
     } else if (requestJson?.__fromFile) {
-      warn(`the request example reads its body from the file '${requestJson.__fromFile}', so the body was not compared with ${specName}`);
+      // A placeholder (@<file>, @path/to/...) is fine; a real path shows a
+      // reader's local file and hides the body the doc should show.
+      if (/^<[^>]+>$|^path\/to\//.test(requestJson.__fromFile)) {
+        warn(`the request example reads its body from the file '${requestJson.__fromFile}', so the body was not compared with ${specName}`);
+      } else {
+        add(`the request example reads its body from the local file '${requestJson.__fromFile}'; show the JSON body, or use a placeholder such as @<file>`);
+      }
     } else if (requestJson?.__parseError !== true) {
       for (const message of checkJsonValue(spec, requestJson, requestSchemaJson, "", "request")) {
         add(`${message} in ${specName}`);
@@ -1131,6 +1158,10 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
   const responseProse = withoutFencedCode(sectionText(content, "Response Example") || "");
   if (successSchema && /^(?: {4}|\t)[{[]/m.test(responseProse)) {
     add(`the Response Example has an indented code block, which is not compared; put the example in a \`\`\`json block`);
+  }
+  // JSON written as HTML (<pre>, <code>) is shown but not compared.
+  if (successSchema && !codeBlocks(sectionText(content, "Response Example") || "").some((block) => block.lang === "json") && /<(?:pre|code)\b[^>]*>\s*[{[]/i.test(responseProse)) {
+    add(`the Response Example is written as HTML (<pre> or <code>), which is not compared with ${specName}; put the example in a \`\`\`json block`);
   }
   if (successSchema && sectionText(content, "Response Example") && !/^Status:\s*`?(?:\d{3}|[1-5]XX)\b/im.test(sectionText(content, "Response Example"))) {
     warn(`the Response Example has no "Status:" line, so the success status is not compared with ${specName}`);
@@ -2045,7 +2076,7 @@ async function main() {
   for (const filePath of markdownFiles) {
     const content = await readText(filePath);
     const relativePath = displayPath(filePath, displayRoot);
-    const operationRef = extractOperation(content);
+    const operationRef = withRoute(extractOperation(content), specs);
 
     if (!operationRef) {
       if (/^# API Overview/m.test(content)) {

@@ -99,6 +99,23 @@ function extractOperation(content) {
   return { method: methodMatch[1], url: urlMatch[1] };
 }
 
+// An Endpoint URL written with the server in front of it
+// ("https://api.example.com/v1/bookings") names the route after that server.
+function withRoute(operationRef, specs) {
+  if (!operationRef || !/^https?:\/\//i.test(operationRef.url)) return operationRef;
+  const bases = specs.flatMap(({ spec }) => (spec.servers || []).map((server) =>
+    String(server.url || "").replace(/\{([^}]+)\}/g, (match, name) => String(server.variables?.[name]?.default ?? server.variables?.[name]?.enum?.[0] ?? match)).replace(/\/$/, "")))
+    .filter((base) => /^https?:\/\//i.test(base))
+    .sort((left, right) => right.length - left.length);
+  const base = bases.find((candidate) => operationRef.url.toLowerCase().startsWith(candidate.toLowerCase()));
+  if (base) return { ...operationRef, url: decodeURI(operationRef.url.slice(base.length).replace(/[?#].*$/, "")) || "/" };
+  try {
+    return { ...operationRef, url: decodeURI(new URL(operationRef.url).pathname) };
+  } catch {
+    return operationRef;
+  }
+}
+
 function findSpecOperation(specs, route, method) {
   const lookupMethod = method.toLowerCase();
 
@@ -231,7 +248,7 @@ async function main() {
 
     validateDeprecatedFields(relativePath, frontmatter, content, errors);
 
-    const operationRef = extractOperation(content);
+    const operationRef = withRoute(extractOperation(content), specs);
     if (!operationRef) {
       continue;
     }
