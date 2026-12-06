@@ -106,7 +106,9 @@ export function sections(content) {
 // Requirements" for "Authentication") when there is no exact match.
 export function sectionText(content, title) {
   const all = sections(content);
-  const section = all.find((candidate) => candidate.title === title) || all.find((candidate) => candidate.title.startsWith(`${title} `));
+  // Titles match in any case ("## Request example").
+  const wanted = title.toLowerCase();
+  const section = all.find((candidate) => candidate.title.toLowerCase() === wanted) || all.find((candidate) => candidate.title.toLowerCase().startsWith(`${wanted} `));
   if (!section) {
     return null;
   }
@@ -120,7 +122,7 @@ export function sectionText(content, title) {
 }
 
 export function countSections(content, title) {
-  return sections(content).filter((candidate) => candidate.title === title).length;
+  return sections(content).filter((candidate) => candidate.title.toLowerCase() === title.toLowerCase()).length;
 }
 
 // Fenced code blocks: language, body, whether the fence was closed.

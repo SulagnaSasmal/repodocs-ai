@@ -82,7 +82,7 @@ If you deploy the RepoDocs AI hosted control plane:
 - Every GitHub Action in this repository, and in the workflow `init` writes for adopters, is pinned to a full commit SHA, with the version in a comment. Dependabot updates both.
 - Workflow tokens are read-only.
 - Dependabot watches the root package, the website and the actions. `npm audit` reports no advisories in either package.
-- Releases are installed from Git tags (`#v2.0.0`). Immutable releases are enabled on the repository, so a published release tag cannot be moved. Teams that want certainty regardless can pin a commit SHA instead of a tag.
+- Releases are installed from Git tags (`#v2.0.1`). Immutable releases are enabled on the repository, so a published release tag cannot be moved. Teams that want certainty regardless can pin a commit SHA instead of a tag.
 
 ## Generated Documentation
 

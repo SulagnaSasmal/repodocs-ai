@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as yaml from "js-yaml";
+import { readText } from "./text-file.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -78,7 +79,7 @@ export async function loadMarkdownDocuments(relativeDirectories) {
 
     const files = await collectFiles(directory, new Set([".md"]));
     for (const filePath of files) {
-      const content = await fs.readFile(filePath, "utf8");
+      const content = await readText(filePath);
       const { frontmatter, body } = extractFrontmatter(content);
       documents.push({
         filePath,

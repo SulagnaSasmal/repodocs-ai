@@ -1,6 +1,6 @@
 {
   "name": "repodocs-ai",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "AI-prompt-powered docs-as-code documentation system for SaaS API teams",
   "type": "module",
   "engines": {
@@ -60,6 +60,7 @@
     "hast-util-sanitize": "^5.0.2",
     "html-tag-names": "^2.1.0",
     "js-yaml": "^5.5.0",
+    "markdownlint": "~0.42.2",
     "mdast-util-from-markdown": "^2.1.0",
     "mdast-util-gfm-table": "^2.0.1",
     "micromark-extension-gfm-table": "^2.1.2",
@@ -78,6 +79,7 @@
     "scripts/validate-doc-quality.mjs",
     "scripts/validate-openapi-examples.mjs",
     "scripts/validate-version-compatibility.mjs",
+    "scripts/validate-markdown-style.mjs",
     "scripts/lib/",
     "templates/",
     "prompts/",

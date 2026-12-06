@@ -1,0 +1,137 @@
+openapi: 3.0.3
+info: {title: Repro of GitHub spec patterns, version: 1.0.0}
+servers: [{url: 'https://api.repro.test'}]
+paths:
+  /repos/{owner}/commits:
+    get:
+      operationId: listCommits
+      summary: List commits
+      description: Lists commits.
+      parameters:
+        - {name: owner, in: path, required: true, description: Account owner., schema: {type: string}}
+        - {name: author, in: query, description: Username or email of the author., schema: {type: string}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  type: object
+                  properties:
+                    sha: {type: string, example: 6dcb09b5}
+                    author: {$ref: '#/components/schemas/user'}
+                    owner: {$ref: '#/components/schemas/user'}
+  /envs/{name}:
+    get:
+      operationId: getEnv
+      summary: Get an environment
+      description: Returns protection rules.
+      parameters:
+        - {name: name, in: path, required: true, description: Environment name., schema: {type: string}, example: staging}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  rules:
+                    type: array
+                    items:
+                      anyOf:
+                        - type: object
+                          required: [id, type]
+                          properties:
+                            id: {type: integer}
+                            type: {type: string}
+                            wait_timer: {type: integer}
+                        - type: object
+                          required: [id, type]
+                          properties:
+                            id: {type: integer}
+                            type: {type: string}
+                            reviewers: {type: array, items: {type: string}}
+              example:
+                rules:
+                  - {id: 1, type: wait_timer, wait_timer: 30}
+                  - {id: 2, type: required_reviewers, reviewers: [octocat]}
+  /alerts/{id}:
+    get:
+      operationId: getAlert
+      summary: Get an alert
+      description: Returns an alert.
+      parameters:
+        - {name: id, in: path, required: true, description: Alert id., schema: {type: integer}, example: 7}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  state: {type: string, enum: [open, dismissed]}
+                  dismissed_reason: {type: string, nullable: true, enum: [fix_started, inaccurate]}
+              example: {state: open, dismissed_reason: null}
+  /git/refs/{ref}:
+    delete:
+      operationId: deleteRef
+      summary: Delete a reference
+      description: Deletes a git reference.
+      parameters:
+        - {name: ref, in: path, required: true, description: 'The reference, for example heads/feature-a.', schema: {type: string}, example: heads/feature-a}
+      responses:
+        '204': {description: Deleted}
+  /gists/{gist_id}:
+    patch:
+      operationId: updateGist
+      summary: Update a gist
+      description: Updates a gist.
+      parameters:
+        - {name: gist_id, in: path, required: true, description: Gist id., schema: {type: string}, example: aa5a315d}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                files:
+                  type: object
+                  description: The file is deleted if the object does not contain at least one of `content` or `filename`.
+                  additionalProperties:
+                    type: object
+                    properties:
+                      content: {type: string}
+                      filename: {type: string}
+            example: {files: {hello.py: {content: 'print(1)'}}}
+      responses:
+        '200': {description: OK}
+  /runs/{run_id}/rerun:
+    post:
+      operationId: rerun
+      summary: Re-run a workflow
+      description: Re-runs a workflow run.
+      parameters:
+        - {name: run_id, in: path, required: true, description: Run id., schema: {type: integer}, example: 42}
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              nullable: true
+              properties:
+                enable_debug_logging: {type: boolean, default: false}
+      responses:
+        '201': {description: Created}
+components:
+  schemas:
+    user:
+      type: object
+      properties:
+        login: {type: string, example: octocat}
+        id: {type: integer, example: 1}
