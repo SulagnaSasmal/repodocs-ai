@@ -4,6 +4,41 @@ This changelog tracks product-facing changes to RepoDocs AI.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.1.0] - 2026-12-07
+
+Two changes in approach. First, nothing passes unless it was checked: a schema the validator cannot compile is now an error that says so, where before the example under it passed unseen. Second, a real-world gate in CI generates docs from seven public API descriptions and requires every check to pass. Fixes from the v2.0.1 release check (521 cases on Galaxy, Box, Stripe and Cloudflare) are included, and the README now claims only what the tests prove.
+
+### Added
+
+- **Real-world gate:** `npm run test:real-world` and a CI job download Scalar Galaxy, Box, Twilio, OpenAI, Stripe, the GitHub REST API and Cloudflare, each pinned to a commit and checked against its SHA-256 (`tests/real-world/specs.json`), generate docs from each with the CLI, and require all five checks to pass within time and size limits.
+- **Spec contradictions are settled and reported.** Where a spec's `allOf` parts disagree (a field with two types, a part that allows no other properties beside a part that adds some, `nullable` on one part, a field required by one part and readOnly in another), the generator and the validator read it the same way, as the author evidently meant, and `validate` lists each contradiction once as a warning.
+
+### Changed
+
+- **Fail closed:** an example under a schema that does not compile is reported ("could not be checked"), never passed. One spec loader (YAML core schema, the version kept as written, `$dynamicRef` bound) serves generate and validate.
+- **Operation and path servers:** the example URL uses an operation's own `servers`, and the checks require it, in endpoint docs and guides (Box uploads go to `upload.box.com`).
+- **Guides:** an endpoint written as code (`` `GET /folders/{id}` ``) must exist in the spec; `fetch(url, { method })` is checked by method; a folder of guides with no endpoint docs is checked and reported rather than skipped.
+- **MD014** (dollar signs before commands) is off in the `.markdownlint.json` that `init` writes, since the OpenAPI check reads `$ curl` prompts.
+- `--help` names the five checks.
+
+### Fixed
+
+- **Generated docs on real specs:**
+  - Enums from `allOf` parts intersect; a later part's keywords layer on an earlier part's; examples beside a `oneOf` take the option's narrower enum or pattern.
+  - Examples respect `maxProperties`, `minProperties` and `not: { required }` pairs, and request examples carry their required fields.
+  - A blank `summary` falls back to the operationId, so no title is empty.
+  - A query string in a path key (`/responses/{id}?beta=true`) is a fixed query parameter.
+  - Header arrays are written `a,b,c`, OpenAPI's simple style, not as JSON.
+  - Request Body tables list fields of arrays merged through `allOf`, check the content type they document, and keep the outer option's label in nested choices.
+  - An empty security requirement (`{}`) means no or optional authentication.
+  - A non-JSON response with no example is described in prose, not invented as JSON.
+  - Empty enum values show as `""`; code spans are never backslash-escaped; template tags in spec prose (`{{waitTime}}`) are shown as code; spec headings never skip a level; tab-indented sub-lists stay nested.
+- **Request examples:** every curl in the Request Example has its JSON body checked; `time`, `sudo` and `VAR=value` prefixes no longer hide a curl; a dash pasted for a hyphen (`–X`) is caught; `-d @payload.json` is a warning, not an error; `-F` for a body that is not multipart is an error; a form value is checked against the single-value options of an `anyOf`; OpenAPI 3.1 type lists (`["integer", "null"]`) are read in query checks.
+- **Clearer messages for choices:** the option a value's tag (`action`, `type`) names is the one reported; a wrong tag lists every allowed value; a value that mixes fields of two options says so.
+- **Response example headings:** the comparison also runs under `## Response JSON`, `## Example response` and similar headings, instead of switching off.
+- **Markdown:** four-space-indented backticks are an indented code block, not a nested fence; an MkDocs admonition gets a note explaining the MD046 failure; a `.markdownlint.json` that starts with a byte-order mark fails the style check, as it fails markdownlint-cli.
+- **An unreadable spec** fails the OpenAPI check with its parse error instead of a stack trace.
+
 ## [2.0.1] - 2026-12-05
 
 Fixes from the v2.0.0 release check, which ran 425 cases on five specs (Ory Kratos, Ory Hydra, GitHub REST with 1,288 operations, the Train Travel API and a hand-written Acme spec). Fresh docs generated from all of them now pass every check, including the markdownlint step of the CI workflow `init` writes.

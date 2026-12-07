@@ -3,10 +3,12 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as yaml from "js-yaml";
 import { assertPathsExist, displayPath, exitWithTargetError, parseTargets } from "./lib/cli-targets.mjs";
-import { constraintProblem, expandShapes as expandSharedShapes, jsonType as sharedJsonType, resolveSchema as resolveSharedSchema, valueProblems } from "./lib/schema-values.mjs";
+import { constraintProblem, expandShapes as expandSharedShapes, jsonType as sharedJsonType, primaryType, resolveSchema as resolveSharedSchema, valueProblems } from "./lib/schema-values.mjs";
 import { parse as parseShell } from "shell-quote";
 import { countSections, fencedCode, inlineCode, inlineCodeSpans, proseOnly, sectionRange, sectionText as markdownSection, tables as markdownTables, withoutFencedCode } from "./lib/markdown-doc.mjs";
 import { readText } from "./lib/text-file.mjs";
+import { parseSpecText } from "./lib/spec-loader.mjs";
+import { schemaContradictions } from "./lib/schema-check.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -58,6 +60,7 @@ async function collectFromTarget(target, extensions) {
 }
 
 const skippedSpecs = [];
+const unreadableSpecs = [];
 
 async function loadSpecs(specTargets) {
   const files = [];
@@ -68,7 +71,15 @@ async function loadSpecs(specTargets) {
 
   for (const filePath of files) {
     const raw = await readText(filePath);
-    const spec = path.extname(filePath).toLowerCase() === ".json" ? JSON.parse(raw) : yaml.load(raw, { schema: yaml.CORE_SCHEMA });
+    let spec;
+    try {
+      spec = parseSpecText(raw, filePath);
+    } catch (error) {
+      // A spec that does not parse fails the check with what is wrong in it,
+      // not a stack trace.
+      unreadableSpecs.push(`${path.basename(filePath)} could not be read: ${String(error?.message || error).split("\n")[0]}`);
+      continue;
+    }
 
     if (spec?.openapi && spec?.paths) {
       specs.push({ filePath, spec });
@@ -130,7 +141,8 @@ function curlCommands(text) {
   const commands = [];
   const lines = String(text || "").split("\n");
   for (let index = 0; index < lines.length; index += 1) {
-    const start = /^\s*(?:\$\s+)?(curl\b.*)$/.exec(lines[index]);
+    // A prefix that runs curl ("time curl", "sudo curl", "VAR=1 curl") does not hide it.
+    const start = /^\s*(?:\$\s+)?(?:(?:time|sudo|command|exec|nohup|env)\s+|[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(curl\b.*)$/.exec(lines[index]);
     if (!start) continue;
     let command = start[1];
     // A command continues after a trailing backslash, or while a quoted
@@ -223,7 +235,7 @@ function curlBody(command) {
   }
   const text = bodies.length === 1 ? bodies[0].value : bodies.map((argument) => argument.value).join("&");
   // A form body (a=b&c=d) is not a JSON body; the form checks read it.
-  if (!/^\s*(?:[[{"]|-?\d|true\b|false\b|null\b)/.test(text) && /^[^={}[\]"']+=/.test(text)) {
+  if (!/^\s*(?:[[{"]|-?\d|true\b|false\b|null\b)/.test(text) && /^[^={}"'\s]+=/.test(text)) {
     return { found: false, count: bodies.length, form: true };
   }
   try {
@@ -526,6 +538,9 @@ function unquotedLookalikes(text) {
       found.add("typographic quotes (\u201C \u201D or \u2018 \u2019), which a shell sends as part of the value; use straight quotes");
     } else if (/[\u00A0\u2007\u202F\u200B\u2060\uFEFF]/.test(character)) {
       found.add(`a no-break or zero-width space (U+${character.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}), which a shell does not treat as a space, so the words around it run together`);
+    } else if (/[\u2010-\u2015\u2212]/.test(character) && /\s/.test(text[position - 1] || " ") && /[A-Za-z-]/.test(text[position + 1] || "")) {
+      // A word processor turns -X into \u2013X: curl does not read it as an option.
+      found.add(`a dash (${character}${text[position + 1]}) where curl needs a hyphen (-${text[position + 1]}); curl does not read it as an option`);
     }
   }
   return [...found];
@@ -566,6 +581,65 @@ function shellProblems(command) {
   for (const lookalike of unquotedLookalikes(ansiCQuoted(command))) problems.push(`contains ${lookalike}`);
   if (/# here-document not closed$/.test(command)) problems.push("starts a here-document that is never closed");
   return problems;
+}
+
+// The schema a form field name refers to, read the way OpenAPI encodes form
+// bodies: "card[number]" and "expand[0]" (deepObject, or Stripe's bracket
+// style) reach into the field; a repeated name sends one array item; a bare
+// name may be a property of an object field sent exploded (style form, the
+// default). Returns { base, schema } or { base, problem }.
+function formFieldSchema(spec, properties, encoding, name) {
+  const match = /^([^[\]]+)((?:\[[^\]]*\])*)$/.exec(name);
+  if (!match) return { base: null, schema: null };
+  const base = match[1];
+  const segments = [...match[2].matchAll(/\[([^\]]*)\]/g)].map((part) => part[1]);
+  let schema = properties[base] ? resolveSchema(spec, properties[base]) : null;
+  if (!schema) {
+    // An object field sent exploded: its properties appear as fields.
+    for (const [owner, ownerSchema] of Object.entries(properties)) {
+      const resolved = resolveSchema(spec, ownerSchema);
+      if (resolved?.properties?.[base] && encoding[owner]?.style !== "deepObject" && encoding[owner]?.explode !== false) {
+        return { base: owner, schema: resolveSchema(spec, resolved.properties[base]) };
+      }
+    }
+    return { base, schema: null };
+  }
+  // An anyOf/oneOf (Stripe's "an object, or an empty string to clear it")
+  // is read through the option that fits the bracket: an array for [0], an
+  // object for [name].
+  const kindOf = (candidate) => primaryType(candidate) || (candidate.properties || candidate.additionalProperties ? "object" : candidate.items ? "array" : null);
+  const choose = (candidate, wanted) => {
+    if (!(candidate.anyOf || candidate.oneOf)) return candidate;
+    return expandSharedShapes(spec, candidate).find((shape) => kindOf(shape) === wanted) || candidate;
+  };
+  for (const segment of segments) {
+    schema = choose(schema, /^\d*$/.test(segment) ? "array" : "object");
+    if (/^\d*$/.test(segment) && kindOf(schema) !== "array") schema = choose(schema, "object");
+    const type = kindOf(schema);
+    if (type === "array" && /^\d*$/.test(segment)) {
+      schema = resolveSchema(spec, schema.items) || {};
+    } else if (type === "object" || schema.properties || schema.additionalProperties) {
+      const next = schema.properties?.[segment] ?? (schema.additionalProperties && typeof schema.additionalProperties === "object" ? schema.additionalProperties : schema.additionalProperties === true || schema.additionalProperties === undefined && !schema.properties ? {} : null);
+      if (next === null) return { base, problem: `names '${segment}', which ${base} does not define` };
+      schema = resolveSchema(spec, next) || {};
+    } else {
+      return { base, problem: `uses brackets, but ${base} is a ${type || "single value"}, not an object or array` };
+    }
+  }
+  if (segments.length === 0) {
+    // One value for "an object, or an empty string" (Stripe): it must fit
+    // the single-value options, so read it through those.
+    const scalars = (schema.anyOf || schema.oneOf) ? expandSharedShapes(spec, schema).filter((shape) => !["object", "array"].includes(kindOf(shape))) : [];
+    if (scalars.length === 1) return { base, schema: scalars[0] };
+    if (scalars.length > 1) return { base, schema };
+    const type = kindOf(schema);
+    const style = encoding[base]?.style || "form";
+    const exploded = encoding[base]?.explode ?? style === "form";
+    // Not exploded (or space/pipe delimited): one value lists the items.
+    if (type === "array") return { base, schema: exploded && style === "form" ? resolveSchema(spec, schema.items) || {} : schema };
+    if (type === "object") return exploded ? { base, problem: `sends an object as one value; send its fields as ${base}[name]=value` } : { base, schema: null };
+  }
+  return { base, schema };
 }
 
 // Mistakes in what a parsed curl command sends, whatever the spec says, as
@@ -667,7 +741,7 @@ function parseCurl(text) {
       if (joinedValue) {
         index -= 1; // the value was part of this word
       }
-      if (/^[^={}[\]"']+=/.test(value) || token === "--data-urlencode") {
+      if (/^[^={}"'\s]+=/.test(value) || token === "--data-urlencode") {
         if (token === "--data-urlencode") result.dataPairs.push(value);
         else value.split("&").forEach((pair) => result.dataPairs.push(decodeURIComponentSafe(pair)));
       }
@@ -774,7 +848,8 @@ function listedAllowedValues(description, specDescription = "") {
   const matches = [...description.matchAll(/(?:(?:Allowed values|Possible values|Valid values|Accepted values)\s*:?|(?:^|[.!?]\s+)One of\s*:?|One of\s*:)\s*((?:`[^`]*`(?:,?\s*(?:or\s+|and\s+)?)?)+)/gi)]
     .filter((match) => !specDescription.includes(match[0].trim()));
   if (matches.length > 0) {
-    return [...matches[matches.length - 1][1].matchAll(/`([^`]*)`/g)].map((match) => match[1]);
+    // An empty string is written as "" (an empty code span shows as ``).
+    return [...matches[matches.length - 1][1].matchAll(/`([^`]*)`/g)].map((match) => (match[1] === '""' ? "" : match[1]));
   }
   // A hand-written plain list at the end of the cell: Allowed values: a, b.
   // Skipped when the spec's own description says "Allowed values", since
@@ -806,7 +881,9 @@ function constraintNoteProblems(spec, schema, description, label, ownerDescripti
     if (new RegExp(`${note}:`).test(specDescription)) {
       continue;
     }
-    let documented = listedNote(description, note);
+    // Markdown escapes (\* for *) and "" for the empty string are read as the value they show.
+    let documented = listedNote(description, note)?.replace(/\\([!-/:-@[-`{-~])/g, "$1");
+    if (documented === '""') documented = "";
     if (documented !== undefined && note === "Format" && !/^[A-Za-z0-9-]+$/.test(documented)) {
       documented = undefined; // a pattern such as `YYYY-MM-DD`, not a format name
     }
@@ -832,7 +909,8 @@ function requestBodyRowsWithOption(content) {
       if (cells.length < 3 || !cells[0] || cells[0] === "None") {
         continue;
       }
-      const label = (cells[3] || "").match(/^Option (\d+) of \d+/)?.[1] || "";
+      // Nested choices chain their labels: "Option 2 of 3 (A). Option 1 of 2 (B). ".
+      const label = (cells[3] || "").match(/^(?:Option \d+ of \d+(?: \([^)]*\))?\.\s*)+/)?.[0]?.trim() || "";
       rows.push({ cells, option: `${headingOption}/${label}` });
     }
   }
@@ -851,7 +929,7 @@ function parameterValueProblem(spec, parameter, value) {
   const schema = resolveSchema(spec, parameter.schema) || {};
   const type = [].concat(schema.type || []).find((candidate) => candidate !== "null");
   if (Array.isArray(schema.enum) && !schema.enum.map(String).includes(value)) {
-    return `uses '${value}', which is not one of its allowed values (${schema.enum.join(", ")})`;
+    return `uses '${value}', which is not one of its allowed values (${schema.enum.map((option) => (option === "" ? '""' : option)).join(", ")})`;
   }
   const typed = type === "integer" ? (/^-?\d+$/.test(value) ? Number(value) : undefined)
     : type === "number" ? (/^-?\d+(\.\d+)?$/.test(value) ? Number(value) : undefined)
@@ -859,6 +937,16 @@ function parameterValueProblem(spec, parameter, value) {
     : value;
   if (typed === undefined) {
     return `uses '${value}', which is not a valid ${type}`;
+  }
+  // An array in a header, path or form field is written a,b,c (simple and
+  // form style); JSON there is sent as a literal string. A parameter given
+  // by content (a JSON media type) is the exception.
+  if (type === "array" && !parameter.content && ["header", "path"].includes(parameter.in)) {
+    if (/^\s*\[/.test(value)) return `is written as JSON (${value}); OpenAPI sends an array ${parameter.in === "header" ? "header" : "path parameter"} as comma-separated values`;
+    for (const item of value.split(",")) {
+      const problem = parameterValueProblem(spec, { ...parameter, schema: schema.items || {} }, item);
+      if (problem) return problem;
+    }
   }
   return type === "array" || type === "object" ? null : valueConstraintError(spec, typed, schema);
 }
@@ -869,7 +957,7 @@ function basicType(spec, schema) {
     return null;
   }
   if (resolved.type) {
-    return resolved.type;
+    return primaryType(resolved);
   }
   if (resolved.properties) {
     return "object";
@@ -877,10 +965,38 @@ function basicType(spec, schema) {
   return null;
 }
 
-function serverBases(spec) {
-  return (spec.servers || []).map((server) =>
+// The servers a call goes to: an operation's own servers, then its path's,
+// then the spec's (OpenAPI lets each level override the one above it).
+function serverBases(spec, pathItem = null, operation = null) {
+  const servers = operation?.servers?.length ? operation.servers : pathItem?.servers?.length ? pathItem.servers : spec.servers;
+  return (servers || []).map((server) =>
     String(server.url || "").replace(/\{([^}]+)\}/g, (match, name) => String(server.variables?.[name]?.default ?? server.variables?.[name]?.enum?.[0] ?? match)).replace(/\/$/, "")
   );
+}
+
+// Every server any operation in the spec uses, for code that may call any of them.
+const allBasesCache = new WeakMap();
+function allServerBases(spec) {
+  if (!allBasesCache.has(spec)) {
+    const bases = new Set(serverBases(spec));
+    for (const pathItem of Object.values(spec.paths || {})) {
+      for (const base of serverBases(spec, pathItem)) bases.add(base);
+      for (const method of ["get", "put", "post", "delete", "patch", "head", "options"]) {
+        if (pathItem?.[method]) for (const base of serverBases(spec, pathItem, pathItem[method])) bases.add(base);
+      }
+    }
+    allBasesCache.set(spec, [...bases]);
+  }
+  return allBasesCache.get(spec);
+}
+
+// Whether a path (any method, or the one given) is served at a base.
+function servedAt(spec, specRoute, base, method = null) {
+  const pathItem = spec.paths?.[specRoute];
+  if (!pathItem) return false;
+  const sameScheme = (text) => text.replace(/^http:/i, "https:");
+  const methods = method ? [method] : ["get", "put", "post", "delete", "patch", "head", "options"].filter((candidate) => pathItem[candidate]);
+  return methods.some((candidate) => serverBases(spec, pathItem, pathItem[candidate]).some((server) => sameScheme(server) === sameScheme(base)));
 }
 
 function statusCodeAllowed(code, responses) {
@@ -982,6 +1098,10 @@ function authenticationErrors(spec, authText, requirements, subject, operationPa
   if (requiresAuth && saysNone) {
     errors.push(`Authentication says none is required, but the spec requires it for ${subject}`);
   }
+  const optional = requiresAuth && requirements.some((requirement) => Object.keys(requirement || {}).length === 0);
+  if (optional && /authentication is required/i.test(authText)) {
+    errors.push(`Authentication says it is required, but the spec also lets ${subject} be called without credentials`);
+  }
   if (!requiresAuth && !saysNone && /authentication is required|bearer|oauth|basic auth/i.test(authText) && !/defines no security scheme/i.test(authText)) {
     errors.push(`Authentication says it is required, but the spec defines no security for ${subject}`);
   }
@@ -1060,8 +1180,19 @@ function authenticationErrors(spec, authText, requirements, subject, operationPa
   return errors;
 }
 
-function routePattern(route) {
+// A path key may end in a #fragment to tell operations apart (Box writes
+// /files/{file_id}#get_shared_link); a fragment is never sent, so it is not
+// part of the route a request matches.
+// A query string in a path key (OpenAI: /responses/{id}?beta=true) is a
+// fixed query parameter the request sends, not part of the path.
+function routePattern(rawRoute) {
+  const route = String(rawRoute).replace(/[?#].*$/, "");
   return new RegExp(`^${route.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(/\\\{[^}]+\\\}|\{[^}]+\}/g, "[^/]+")}$`);
+}
+
+function fixedQuery(rawRoute) {
+  const query = String(rawRoute).replace(/#.*$/, "").split("?")[1];
+  return new URLSearchParams(query || "");
 }
 
 // Warnings do not fail the run: things worth fixing before publishing that a
@@ -1112,8 +1243,11 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
     } else if (requestJson?.__fromFile) {
       // A placeholder (@<file>, @path/to/...) is fine; a real path shows a
       // reader's local file and hides the body the doc should show.
-      if (/^<[^>]+>$|^path\/to\//.test(requestJson.__fromFile)) {
-        warn(`the request example reads its body from the file '${requestJson.__fromFile}', so the body was not compared with ${specName}`);
+      // A file named next to the command (payload.json) is a common pattern:
+      // worth a warning, since the body is not shown. A path into the
+      // reader's system (/etc/..., ~/..., ../) is not.
+      if (/^<[^>]+>$|^path\/to\//.test(requestJson.__fromFile) || /^[\w.-]+$/.test(requestJson.__fromFile) && !/^\.\.?$/.test(requestJson.__fromFile)) {
+        warn(`the request example reads its body from the file '${requestJson.__fromFile}', so the body was not compared with ${specName}; showing the JSON body lets it be checked`);
       } else {
         add(`the request example reads its body from the local file '${requestJson.__fromFile}'; show the JSON body, or use a placeholder such as @<file>`);
       }
@@ -1123,7 +1257,10 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
       }
     }
     if (requestJson && typeof requestJson === "object" && !Array.isArray(requestJson) && requestJson.__parseError !== true && !requestJson.__fromFile) {
-      const missingByShape = requestShapes.map((shape) => (shape.required || []).filter((key) => !(key in requestJson)));
+      // A required readOnly field is required in responses only (OpenAPI 3.0
+      // and 3.1 both say so), so a request leaves it out.
+      const readOnlyIn = (shape, key) => Boolean(resolveSchema(spec, shape.properties?.[key])?.readOnly);
+      const missingByShape = requestShapes.map((shape) => (shape.required || []).filter((key) => !(key in requestJson) && !readOnlyIn(shape, key)));
       if (!missingByShape.some((missing) => missing.length === 0)) {
         const fewest = missingByShape.reduce((best, missing) => (missing.length < best.length ? missing : best));
         for (const key of fewest) {
@@ -1321,7 +1458,10 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
   if (contentTypeNote && !bodyMedia.includes(contentTypeNote)) {
     add(`the Request Body says Content type: ${contentTypeNote}, but the spec's request body types are ${bodyMedia.join(", ") || "none"}`);
   }
-  const tableSchema = requestSchemaJson || resolveSchema(spec, Object.values(requestBody?.content || {})[0]?.schema);
+  // The table documents the content type the section names; without a note,
+  // the JSON body, then the first type the spec lists.
+  const notedSchema = contentTypeNote ? requestBody?.content?.[contentTypeNote]?.schema : undefined;
+  const tableSchema = resolveSchema(spec, notedSchema) || requestSchemaJson || resolveSchema(spec, Object.values(requestBody?.content || {})[0]?.schema);
   const tableShapes = expandShapes(spec, tableSchema);
   if (tableShapes.length > 0 && bodyRows.length > 0) {
     const bodyIsRequired = requestBody?.required === true;
@@ -1389,12 +1529,12 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
       const nestedRequired = (schema, prefix, depth, ancestors = new Set()) => {
         const resolved = resolveSchema(spec, schema);
         // For an array the generator follows its items, so the items are what repeat.
-        const followed = resolved?.type === "array" ? resolved.items : schema;
+        const followed = primaryType(resolved) === "array" ? resolved.items : schema;
         const identity = typeof followed?.$ref === "string" ? followed.$ref : followed;
         if (!resolved || depth > 5 || ancestors.has(identity)) return [];
         ancestors = new Set(ancestors).add(identity);
-        const target = resolved.type === "array" ? resolveSchema(spec, resolved.items) : resolved;
-        const childPrefix = resolved.type === "array" ? `${prefix}[]` : prefix;
+        const target = primaryType(resolved) === "array" ? resolveSchema(spec, resolved.items) : resolved;
+        const childPrefix = primaryType(resolved) === "array" ? `${prefix}[]` : prefix;
         if (!target?.properties || target.oneOf || target.anyOf) return [];
         return Object.entries(target.properties).flatMap(([key, child]) => {
           const name = `${childPrefix}.${key}`;
@@ -1457,10 +1597,18 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
     const extra = parseCurl(command);
     const extraMethod = extra.method || (extra.hasBody ? "POST" : "GET");
     const extraUrl = curlUrl(command);
-    const base = extraUrl ? serverBases(spec).filter((candidate) => extraUrl.href.replace(/^http:/, "https:").startsWith(candidate.replace(/^http:/, "https:"))).sort((left, right) => right.length - left.length)[0] : null;
+    const base = extraUrl ? serverBases(spec, match.pathItem, operation).filter((candidate) => extraUrl.href.replace(/^http:/, "https:").startsWith(candidate.replace(/^http:/, "https:"))).sort((left, right) => right.length - left.length)[0] : null;
     const extraPath = extraUrl && base !== undefined && base !== null ? decodeURIComponent(extraUrl.pathname).slice(new URL(base).pathname.replace(/\/$/, "").length) || "/" : null;
     if (extraMethod !== operationRef.method || (extraPath !== null && !routePattern(match.route).test(extraPath))) {
       add(`curl command ${position + 2} in the Request Example sends ${extraMethod} ${extraPath ?? extraUrl?.pathname ?? "(no URL)"}, but this doc describes ${operationRef.method} ${operationRef.url}`);
+    } else if (requestSchemaJson) {
+      // Its JSON body is checked as the first one's is.
+      const body = curlBody(command);
+      if (body.found && !body.parseError) {
+        for (const message of checkJsonValue(spec, body.value, requestSchemaJson, "", "request")) add(`curl command ${position + 2}: ${message} in ${specName}`);
+      } else if (body.found && body.parseError) {
+        add(`curl command ${position + 2} in the Request Example sends a body that is not valid JSON`);
+      }
     }
   }
   if (curlText) {
@@ -1583,22 +1731,27 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
       } else if (!/json/.test(formContentType)) {
         const formSchema = resolveSchema(spec, formMedia[1].schema) || {};
         const formProperties = formSchema.properties || {};
-        const sentFields = new Map();
+        const encoding = formMedia[1].encoding || {};
+        const sentBases = new Set();
         for (const pair of curl.dataPairs) {
           const separator = pair.indexOf("=");
-          if (separator > 0) sentFields.set(pair.slice(0, separator), pair.slice(separator + 1));
-        }
-        for (const [name, value] of sentFields) {
-          const fieldSchema = formProperties[name];
-          if (!fieldSchema) {
-            if (!formSchema.additionalProperties && Object.keys(formProperties).length > 0) add(`the request example sends form field '${name}', which is not defined in ${specName}`);
-            continue;
+          if (separator <= 0) continue;
+          const name = pair.slice(0, separator);
+          const value = pair.slice(separator + 1);
+          const field = formFieldSchema(spec, formProperties, encoding, name);
+          if (field.base) sentBases.add(field.base);
+          if (field.problem) {
+            add(`form field '${name}' ${field.problem}`);
+          } else if (!field.schema) {
+            const requiredButUndefined = (formSchema.required || []).includes(field.base);
+            if (!formSchema.additionalProperties && Object.keys(formProperties).length > 0 && !requiredButUndefined) add(`the request example sends form field '${name}', which is not defined in ${specName}`);
+          } else {
+            const problem = parameterValueProblem(spec, { schema: field.schema }, value);
+            if (problem) add(`form field '${name}' ${problem}`);
           }
-          const problem = parameterValueProblem(spec, { schema: fieldSchema }, value);
-          if (problem) add(`form field '${name}' ${problem}`);
         }
         for (const required of formSchema.required || []) {
-          if (!sentFields.has(required) && !resolveSchema(spec, formProperties[required])?.readOnly) {
+          if (!sentBases.has(required) && !resolveSchema(spec, formProperties[required])?.readOnly) {
             add(`the request example leaves out required form field '${required}'`);
           }
         }
@@ -1639,9 +1792,22 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
     if (!requestBody?.content && curl.hasBody) {
       add(`the request example sends a body, but ${operationRef.method} ${operationRef.url} defines no request body`);
     }
-    // A body needs its Content-Type; -F sets multipart itself.
+    // With no Content-Type header, curl sends -d data as
+    // application/x-www-form-urlencoded (Stripe and Twilio document their
+    // APIs that way); -F sets multipart itself and --json sets JSON.
     if (requestBody?.content && curl.hasBody && !curl.multipart && !curl.headers.has("content-type")) {
-      add(`the request example sends a body without a Content-Type header; the spec's request body types are ${Object.keys(requestBody.content).join(", ")}`);
+      const types = Object.keys(requestBody.content);
+      if (!types.some((type) => /x-www-form-urlencoded|^\*\/\*$|^application\/\*$/i.test(type))) {
+        add(`the request example sends its body as application/x-www-form-urlencoded (curl's default for -d with no Content-Type header), but the spec's request body types are ${types.join(", ")}; add -H "Content-Type: ${types[0]}"`);
+      }
+    }
+    // -F sends multipart/form-data: wrong for a body the spec only takes
+    // urlencoded or as JSON.
+    if (requestBody?.content && curl.multipart && !curl.headers.has("content-type")) {
+      const types = Object.keys(requestBody.content);
+      if (!types.some((type) => /^multipart\/|^\*\/\*$/i.test(type))) {
+        add(`the request example sends multipart/form-data (curl -F), but the spec's request body types are ${types.join(", ")}`);
+      }
     }
     if (requestBody?.required === true && !curl.hasBody) {
       add(`the request example sends no body, but the spec requires one`);
@@ -1649,7 +1815,7 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
   }
 
   // Request example URL: server, path, query parameters.
-  const bases = serverBases(spec).filter((base) => /^https?:\/\//.test(base));
+  const bases = serverBases(spec, match.pathItem, operation).filter((base) => /^https?:\/\//.test(base));
   const exampleUrl = extractCurlUrl(content);
   if (exampleUrl) {
     const base = bases.find((candidate) => exampleUrl.href.startsWith(candidate));
@@ -1666,7 +1832,7 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
       } else {
         // Path parameter values against their schemas.
         const names = (match.route.match(/\{([^}]+)\}/g) || []).map((entry) => entry.slice(1, -1));
-        const capture = new RegExp(`^${match.route.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(/\\\{[^}]+\\\}|\{[^}]+\}/g, "([^/]+)")}$`).exec(rawPath);
+        const capture = new RegExp(`^${match.route.replace(/[?#].*$/, "").replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(/\\\{[^}]+\\\}|\{[^}]+\}/g, "([^/]+)")}$`).exec(rawPath);
         names.forEach((name, position) => {
           const parameter = specParameters.find((candidate) => candidate.in === "path" && candidate.name === name);
           const value = capture?.[position + 1] === undefined ? undefined : decodeURIComponentSafe(capture[position + 1]);
@@ -1681,46 +1847,54 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
       .map((name) => resolveRef(spec, spec.components?.securitySchemes?.[name]) || {})
       .filter((scheme) => scheme.type === "apiKey" && scheme.in === "query").map((scheme) => scheme.name));
     const sentQueryNames = new Set();
+    const fixed = fixedQuery(match.route);
+    for (const [name, value] of fixed) {
+      if (exampleUrl.searchParams.get(name) !== value) add(`the request example leaves out ${name}=${value}, which the spec's path ${match.route} includes`);
+    }
     for (const [name, value] of exampleUrl.searchParams) {
-      if (apiKeyQueryNames.has(name)) {
+      if (apiKeyQueryNames.has(name) || (fixed.has(name) && fixed.get(name) === value)) {
         continue;
       }
-      // deepObject parameters are sent as name[key]=value.
-      const deep = name.match(/^([^[\]]+)\[([^[\]]+)\]$/);
-      const baseName = deep ? deep[1] : name;
-      sentQueryNames.add(baseName);
-      let defined = specParameters.find((parameter) => parameter.in === "query" && parameter.name === name);
-      let schema = defined ? resolveSchema(spec, defined.schema) : null;
-      if (!defined && deep) {
-        defined = specParameters.find((parameter) => parameter.in === "query" && parameter.name === baseName);
-        const objectSchema = defined ? resolveSchema(spec, defined.schema) || {} : null;
-        if (defined && objectSchema.properties && !(deep[2] in objectSchema.properties) && !objectSchema.additionalProperties) {
-          add(`query parameter '${name}': '${deep[2]}' is not a key of '${baseName}' in ${specName}`);
-          continue;
-        }
-        schema = objectSchema?.properties?.[deep[2]] ? resolveSchema(spec, objectSchema.properties[deep[2]]) : null;
+      // Read the way OpenAPI serialises query parameters, as form fields are:
+      // deepObject name[key][0]=value, exploded arrays as repeated names,
+      // exploded objects as their own keys.
+      const exact = specParameters.find((parameter) => parameter.in === "query" && parameter.name === name);
+      const queryProperties = Object.fromEntries(specParameters.filter((parameter) => parameter.in === "query").map((parameter) => [parameter.name, parameter.schema || {}]));
+      const queryEncoding = Object.fromEntries(specParameters.filter((parameter) => parameter.in === "query").map((parameter) => [parameter.name, { style: parameter.style, explode: parameter.explode }]));
+      const field = exact ? { base: name, schema: resolveSchema(spec, exact.schema) } : formFieldSchema(spec, queryProperties, queryEncoding, name);
+      if (exact && field.schema && (primaryType(field.schema) === "array") && (exact.explode ?? (exact.style || "form") === "form") && (exact.style || "form") === "form") {
+        field.schema = resolveSchema(spec, field.schema.items) || {};
+      }
+      const defined = specParameters.find((parameter) => parameter.in === "query" && parameter.name === field.base);
+      if (field.base) sentQueryNames.add(field.base);
+      if (field.problem) {
+        add(`query parameter '${name}' ${field.problem}`);
+        continue;
       }
       if (!defined) {
         add(`request example uses query parameter '${name}', which is not defined in ${specName}`);
         continue;
       }
+      const schema = field.schema;
       if (/^\{[^}]+\}$|^<[^>]+>$/.test(value) || !schema) {
         continue; // a visible placeholder, or a key with no schema of its own
       }
-      const itemSchema = schema.type === "array" ? resolveSchema(spec, schema.items) || {} : schema;
-      const values = schema.type === "array" ? value.split(",") : [value];
+      const itemSchema = primaryType(schema) === "array" ? resolveSchema(spec, schema.items) || {} : schema;
+      const values = primaryType(schema) === "array" ? value.split(",") : [value];
       for (const single of values) {
         const allowedValues = itemSchema.enum;
         if (Array.isArray(allowedValues) && !allowedValues.map(String).includes(single)) {
           add(`query parameter '${name}' uses '${single}', which is not one of its allowed values (${allowedValues.join(", ")})`);
           continue;
         }
-        const typed = itemSchema.type === "integer" ? (/^-?\d+$/.test(single) ? Number(single) : undefined)
-          : itemSchema.type === "number" ? (/^-?\d+(\.\d+)?$/.test(single) ? Number(single) : undefined)
-          : itemSchema.type === "boolean" ? (/^(true|false)$/.test(single) ? single === "true" : undefined)
+        // type may be a list (["integer", "null"] in OpenAPI 3.1).
+        const itemType = primaryType(itemSchema);
+        const typed = itemType === "integer" ? (/^-?\d+$/.test(single) ? Number(single) : undefined)
+          : itemType === "number" ? (/^-?\d+(\.\d+)?$/.test(single) ? Number(single) : undefined)
+          : itemType === "boolean" ? (/^(true|false)$/.test(single) ? single === "true" : undefined)
           : single;
         if (typed === undefined) {
-          add(`query parameter '${name}' uses '${single}', which is not a valid ${itemSchema.type}`);
+          add(`query parameter '${name}' uses '${single}', which is not a valid ${itemType}`);
           continue;
         }
         const constraint = valueConstraintError(spec, typed, itemSchema);
@@ -1811,14 +1985,16 @@ function guideCurlErrors(content, relativePath, specs, skipSection = null) {
         const specName = path.basename(filePath);
         let route;
         let url = null;
+        let calledBase = null;
         if (curl.url) {
           url = curlUrl(command);
           const bare = curl.url.replace(/[?#].*$/, "").replace(/\/$/, "");
           // http and https are the same server for this purpose.
           const sameScheme = (text) => text.replace(/^http:/i, "https:");
-          const base = serverBases(spec).filter((candidate) => candidate && (sameScheme(bare) === sameScheme(candidate) || sameScheme(bare).startsWith(`${sameScheme(candidate)}/`))).sort((a, b) => b.length - a.length)[0];
+          const base = allServerBases(spec).filter((candidate) => candidate && (sameScheme(bare) === sameScheme(candidate) || sameScheme(bare).startsWith(`${sameScheme(candidate)}/`))).sort((a, b) => b.length - a.length)[0];
           if (!base) continue;
           route = decodeURIComponentSafe(sameScheme(bare).slice(sameScheme(base).length)) || "/";
+          calledBase = base;
         } else if (curl.varUrl) {
           // The variable holds the server, so the rest is the path.
           route = decodeURIComponentSafe(curl.varUrl.replace(/^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/, "").replace(/[?#].*$/, "").replace(/\/$/, "")) || "/";
@@ -1830,12 +2006,16 @@ function guideCurlErrors(content, relativePath, specs, skipSection = null) {
         } else {
           continue;
         }
-        const routes = Object.keys(spec.paths || {}).filter((specRoute) => routePattern(specRoute).test(route));
+        // A path is reached only at the servers its operations use.
+        const routes = Object.keys(spec.paths || {}).filter((specRoute) => routePattern(specRoute).test(route) && (!calledBase || servedAt(spec, specRoute, calledBase)));
         if (routes.length === 0) {
-          errors.push(`${relativePath}: a curl example calls ${route}, which ${specName} does not define`);
+          const elsewhere = calledBase && Object.keys(spec.paths || {}).some((specRoute) => routePattern(specRoute).test(route));
+          errors.push(elsewhere
+            ? `${relativePath}: a curl example calls ${route} at ${calledBase}, but ${specName} serves that path at another server`
+            : `${relativePath}: a curl example calls ${route}, which ${specName} does not define`);
           continue;
         }
-        const specRoute = routes.find((candidate) => spec.paths[candidate]?.[method]);
+        const specRoute = routes.find((candidate) => spec.paths[candidate]?.[method] && (!calledBase || servedAt(spec, candidate, calledBase, method)));
         if (!specRoute) {
           errors.push(`${relativePath}: a curl example sends ${method.toUpperCase()} ${route}, but ${specName} defines no ${method.toUpperCase()} for that path`);
           continue;
@@ -1858,6 +2038,11 @@ function guideCurlErrors(content, relativePath, specs, skipSection = null) {
   for (const [, verb, called] of codeText.matchAll(/\b(?:requests|axios|httpx|session|client|http)\.(get|post|put|patch|delete)\(\s*f?["'`](https?:\/\/[^"'`]+)["'`]/gi)) {
     methodFor.set(called, verb.toLowerCase());
   }
+  // fetch(url, { method: "PATCH" }); fetch(url) with no method is a GET.
+  for (const [, called, options] of codeText.matchAll(/\bfetch\(\s*["'`](https?:\/\/[^"'`]+)["'`]\s*(?:,\s*(\{[^}]*\}))?/g)) {
+    const verb = options?.match(/\bmethod\s*:\s*["'`](\w+)["'`]/)?.[1];
+    methodFor.set(called, (verb || "get").toLowerCase());
+  }
   for (const [, called] of codeText.matchAll(/\bwget\b[^\n]*?["']?(https?:\/\/[^\s"']+)/g)) {
     if (!/--method[= ]/.test(called)) methodFor.set(called, "get");
   }
@@ -1866,10 +2051,12 @@ function guideCurlErrors(content, relativePath, specs, skipSection = null) {
     const bare = rawUrl.replace(/[?#].*$/, "").replace(/[.,;:]+$/, "").replace(/\/$/, "");
     for (const { filePath, spec } of specs) {
       const sameScheme = (text) => text.replace(/^http:/i, "https:");
-      const base = serverBases(spec).filter((candidate) => candidate && sameScheme(bare).startsWith(`${sameScheme(candidate)}/`)).sort((left, right) => right.length - left.length)[0];
+      // A server URL itself (an overview's base URL) is not a call.
+      if (allServerBases(spec).some((candidate) => sameScheme(candidate) === sameScheme(bare))) continue;
+      const base = allServerBases(spec).filter((candidate) => candidate && sameScheme(bare).startsWith(`${sameScheme(candidate)}/`)).sort((left, right) => right.length - left.length)[0];
       if (!base) continue;
       const route = decodeURIComponentSafe(sameScheme(bare).slice(sameScheme(base).length));
-      const matching = Object.keys(spec.paths || {}).filter((specRoute) => routePattern(specRoute).test(route));
+      const matching = Object.keys(spec.paths || {}).filter((specRoute) => routePattern(specRoute).test(route) && servedAt(spec, specRoute, base));
       if (matching.length === 0) {
         errors.push(`${relativePath}: a code example calls ${route}, which ${path.basename(filePath)} does not define`);
       } else if (verb && !matching.some((specRoute) => spec.paths[specRoute]?.[verb])) {
@@ -1880,7 +2067,14 @@ function guideCurlErrors(content, relativePath, specs, skipSection = null) {
   // "GET /v3/payout/{id}" in prose: an endpoint the spec should have. A
   // warning, since prose may name another API.
   const prose = withoutFencedCode(content).replace(/^---\n[\s\S]*?\n---\n/, "");
-  for (const [, verb, named] of prose.matchAll(/\b(GET|POST|PUT|PATCH|DELETE)\s+`?(\/[A-Za-z0-9_\-./{}]+)`?/g)) {
+  for (const found of prose.matchAll(/\b(GET|POST|PUT|PATCH|DELETE)\s+`?(\/[A-Za-z0-9_\-./{}]+)`?/g)) {
+    const [, verb, named] = found;
+    // Written as code (`GET /folders/{id}`), it is a call the reader will
+    // make: an error when the spec lacks it. In plain prose, a warning.
+    // In an endpoint doc (skipSection set) such text is usually copied from
+    // the spec's own descriptions, so it stays a warning there.
+    const asCode = prose[found.index - 1] === "`" && !skipSection;
+    const report = asCode ? (message) => errors.push(message) : (message) => warnings.push(message);
     // A trailing slash names the same resource ("/admin/identities/").
     const route = named.replace(/[.,;:]+$/, "").replace(/(.)\/$/, "$1");
     // Only paths that look like this API's: the same first segment, or one
@@ -1897,9 +2091,9 @@ function guideCurlErrors(content, relativePath, specs, skipSection = null) {
     const matchingIn = (spec) => Object.keys(spec.paths || {}).filter((specRoute) => routePattern(specRoute).test(route) || normalizeRoute(specRoute) === normalizeRoute(route));
     const withPath = related.filter(({ spec }) => matchingIn(spec).length > 0);
     if (withPath.length === 0) {
-      warnings.push(`${relativePath}: names ${verb} ${route}, which ${related.map(({ filePath }) => path.basename(filePath)).join(" / ")} does not define`);
+      report(`${relativePath}: names ${verb} ${route}, which ${related.map(({ filePath }) => path.basename(filePath)).join(" / ")} does not define`);
     } else if (!withPath.some(({ spec }) => matchingIn(spec).some((specRoute) => spec.paths[specRoute]?.[verb.toLowerCase()]))) {
-      warnings.push(`${relativePath}: names ${verb} ${route}, but ${withPath.map(({ filePath }) => path.basename(filePath)).join(" / ")} defines no ${verb} for that path`);
+      report(`${relativePath}: names ${verb} ${route}, but ${withPath.map(({ filePath }) => path.basename(filePath)).join(" / ")} defines no ${verb} for that path`);
     }
   }
   return errors;
@@ -1926,9 +2120,9 @@ function guideRequestErrors(spec, specName, pathItem, operation, subject, comman
       }
       if (deep) continue;
       const schema = resolveSchema(spec, parameter.schema) || {};
-      const values = schema.type === "array" ? value.split(",") : [value];
+      const values = primaryType(schema) === "array" ? value.split(",") : [value];
       for (const single of values) {
-        const problem = parameterValueProblem(spec, { schema: schema.type === "array" ? schema.items : parameter.schema }, single);
+        const problem = parameterValueProblem(spec, { schema: primaryType(schema) === "array" ? schema.items : parameter.schema }, single);
         if (problem) errors.push(`query parameter '${name}' ${problem}`);
       }
     }
@@ -2058,14 +2252,16 @@ async function main() {
   const specs = await loadSpecs(specTargets);
   warnings.push(...skippedSpecs);
   if (targets.userMode && specs.length === 0) {
+    for (const problem of unreadableSpecs) console.error(problem);
     console.error(`No OpenAPI 3.x specs found in ${specTargets.map((target) => displayPath(target, displayRoot)).join(", ")}.`);
     process.exitCode = 1;
     return;
   }
 
-  const errors = [];
+  const errors = [...unreadableSpecs];
   const markdownFiles = [];
   let comparedCount = 0;
+  let guidesChecked = 0;
   const documentedOperations = new Map();
   const documentedInFolder = new Map();
 
@@ -2084,7 +2280,11 @@ async function main() {
       } else if (targets.userMode && (/^component:\s*"?endpoint"?\s*$/m.test(content) || /^# Endpoint:/m.test(content) || /## Request Example/.test(content))) {
         errors.push(`${relativePath}: looks like an endpoint doc, but its Endpoint section (Method and URL) is missing or unreadable, so it could not be compared with the spec`);
       }
-      errors.push(...guideCurlErrors(content, relativePath, specs));
+      const before = warnings.length;
+      const guideErrors = guideCurlErrors(content, relativePath, specs);
+      errors.push(...guideErrors);
+      // A doc whose calls or named endpoints were compared counts as checked.
+      if (guideErrors.length > 0 || warnings.length > before || /\bcurl\b|https?:\/\/|\b(?:GET|POST|PUT|PATCH|DELETE)\s+`?\//.test(content)) guidesChecked += 1;
       continue;
     }
 
@@ -2153,6 +2353,14 @@ async function main() {
     }
   }
 
+  // Contradictions in the specs' own schemas, settled as their authors meant:
+  // reported once each, since no doc author can fix them.
+  for (const { filePath, spec } of specs) {
+    for (const contradiction of schemaContradictions(spec)) {
+      warnings.push(`${path.basename(filePath)} contradicts itself: ${contradiction}`);
+    }
+  }
+
   // The same problem found twice (two array items, two checks) is reported once.
   const uniqueErrors = [...new Set(errors)];
   errors.length = 0;
@@ -2171,6 +2379,11 @@ async function main() {
   }
 
   const skippedCount = markdownFiles.length - comparedCount;
+  if (targets.userMode && comparedCount === 0 && guidesChecked > 0) {
+    console.log(`Checked the API calls in ${guidesChecked} guide(s) in ${checkedLabel} against the OpenAPI spec (no endpoint docs found)${warnings.length > 0 ? `, with ${warnings.length} warning(s) to resolve before publishing.` : "."}`);
+    if (warningReport) process.stderr.write(warningReport);
+    return;
+  }
   if (targets.userMode && comparedCount === 0) {
     console.log(`Skipped OpenAPI example check for ${checkedLabel}: no endpoint docs found, so nothing was compared with the spec.`);
     return;
