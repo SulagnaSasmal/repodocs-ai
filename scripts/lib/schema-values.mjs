@@ -403,7 +403,17 @@ function numberFor(shape, integer) {
 //
 // When changes is an array, every spec value that had to be converted or
 // replaced is recorded there with its path, so the doc can say so.
+// An example is for reading. Below the first levels, and once an example
+// has grown large (Stripe's expandable objects nest dozens of objects with
+// dozens of fields each), objects show their required fields only, so one
+// doc does not run to hundreds of kilobytes.
+const FULL_OBJECT_DEPTH = 3;
+const EXAMPLE_VALUE_BUDGET = 300;
+let exampleValues = 0;
+
 export function exampleFor(spec, schema, mode = "any", depth = 0, path = "", changes = null) {
+  if (depth === 0) exampleValues = 0;
+  exampleValues += 1;
   const resolved = resolveSchema(spec, schema);
   if (!resolved) {
     return "value";
@@ -446,8 +456,10 @@ export function exampleFor(spec, schema, mode = "any", depth = 0, path = "", cha
 
   // The first option of a oneOf/anyOf, at the same depth: choosing an
   // option is not a level of nesting.
+  // With base properties beside the choice, the first shape is the base plus
+  // the first option's fields, so the option's required fields are shown.
   const variants = resolved.oneOf || resolved.anyOf;
-  if (!resolved.properties && Array.isArray(variants) && variants.length > 0) {
+  if (Array.isArray(variants) && variants.length > 0) {
     const first = expandShapes(spec, resolved)[0];
     if (first && first !== resolved && !(first.oneOf || first.anyOf)) {
       return exampleFor(spec, first, mode, depth, path, changes);
@@ -462,7 +474,14 @@ export function exampleFor(spec, schema, mode = "any", depth = 0, path = "", cha
       return null;
     case "object": {
       const payload = {};
+      const required = new Set(resolved.required || []);
+      const brief = depth >= FULL_OBJECT_DEPTH || exampleValues > EXAMPLE_VALUE_BUDGET;
+      // A required name the spec does not define gets a visible placeholder.
+      for (const name of required) {
+        if (!(name in (resolved.properties || {}))) payload[name] = `<${name}>`;
+      }
       for (const [name, propertySchema] of Object.entries(resolved.properties || {})) {
+        if (brief && !required.has(name)) continue;
         if (includeProperty(spec, propertySchema, mode)) {
           payload[name] = exampleFor(spec, propertySchema, mode, depth + 1, path ? `${path}.${name}` : name, changes);
         }

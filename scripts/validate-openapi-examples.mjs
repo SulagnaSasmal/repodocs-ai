@@ -224,7 +224,7 @@ function curlBody(command) {
   }
   const text = bodies.length === 1 ? bodies[0].value : bodies.map((argument) => argument.value).join("&");
   // A form body (a=b&c=d) is not a JSON body; the form checks read it.
-  if (!/^\s*(?:[[{"]|-?\d|true\b|false\b|null\b)/.test(text) && /^[^={}[\]"']+=/.test(text)) {
+  if (!/^\s*(?:[[{"]|-?\d|true\b|false\b|null\b)/.test(text) && /^[^={}"'\s]+=/.test(text)) {
     return { found: false, count: bodies.length, form: true };
   }
   try {
@@ -569,6 +569,62 @@ function shellProblems(command) {
   return problems;
 }
 
+// The schema a form field name refers to, read the way OpenAPI encodes form
+// bodies: "card[number]" and "expand[0]" (deepObject, or Stripe's bracket
+// style) reach into the field; a repeated name sends one array item; a bare
+// name may be a property of an object field sent exploded (style form, the
+// default). Returns { base, schema } or { base, problem }.
+function formFieldSchema(spec, properties, encoding, name) {
+  const match = /^([^[\]]+)((?:\[[^\]]*\])*)$/.exec(name);
+  if (!match) return { base: null, schema: null };
+  const base = match[1];
+  const segments = [...match[2].matchAll(/\[([^\]]*)\]/g)].map((part) => part[1]);
+  let schema = properties[base] ? resolveSchema(spec, properties[base]) : null;
+  if (!schema) {
+    // An object field sent exploded: its properties appear as fields.
+    for (const [owner, ownerSchema] of Object.entries(properties)) {
+      const resolved = resolveSchema(spec, ownerSchema);
+      if (resolved?.properties?.[base] && encoding[owner]?.style !== "deepObject" && encoding[owner]?.explode !== false) {
+        return { base: owner, schema: resolveSchema(spec, resolved.properties[base]) };
+      }
+    }
+    return { base, schema: null };
+  }
+  // An anyOf/oneOf (Stripe's "an object, or an empty string to clear it")
+  // is read through the option that fits the bracket: an array for [0], an
+  // object for [name].
+  const kindOf = (candidate) => primaryType(candidate) || (candidate.properties || candidate.additionalProperties ? "object" : candidate.items ? "array" : null);
+  const choose = (candidate, wanted) => {
+    if (!(candidate.anyOf || candidate.oneOf)) return candidate;
+    return expandSharedShapes(spec, candidate).find((shape) => kindOf(shape) === wanted) || candidate;
+  };
+  for (const segment of segments) {
+    schema = choose(schema, /^\d*$/.test(segment) ? "array" : "object");
+    if (/^\d*$/.test(segment) && kindOf(schema) !== "array") schema = choose(schema, "object");
+    const type = kindOf(schema);
+    if (type === "array" && /^\d*$/.test(segment)) {
+      schema = resolveSchema(spec, schema.items) || {};
+    } else if (type === "object" || schema.properties || schema.additionalProperties) {
+      const next = schema.properties?.[segment] ?? (schema.additionalProperties && typeof schema.additionalProperties === "object" ? schema.additionalProperties : schema.additionalProperties === true || schema.additionalProperties === undefined && !schema.properties ? {} : null);
+      if (next === null) return { base, problem: `names '${segment}', which ${base} does not define` };
+      schema = resolveSchema(spec, next) || {};
+    } else {
+      return { base, problem: `uses brackets, but ${base} is a ${type || "single value"}, not an object or array` };
+    }
+  }
+  if (segments.length === 0) {
+    const scalar = (schema.anyOf || schema.oneOf) ? expandSharedShapes(spec, schema).find((shape) => !["object", "array"].includes(kindOf(shape))) : null;
+    if (scalar) return { base, schema };
+    const type = kindOf(schema);
+    const style = encoding[base]?.style || "form";
+    const exploded = encoding[base]?.explode ?? style === "form";
+    // Not exploded (or space/pipe delimited): one value lists the items.
+    if (type === "array") return { base, schema: exploded && style === "form" ? resolveSchema(spec, schema.items) || {} : schema };
+    if (type === "object") return exploded ? { base, problem: `sends an object as one value; send its fields as ${base}[name]=value` } : { base, schema: null };
+  }
+  return { base, schema };
+}
+
 // Mistakes in what a parsed curl command sends, whatever the spec says, as
 // phrases after "the curl command ...".
 // requireUrl: false for a fragment shown as plain text (```text), where a
@@ -668,7 +724,7 @@ function parseCurl(text) {
       if (joinedValue) {
         index -= 1; // the value was part of this word
       }
-      if (/^[^={}[\]"']+=/.test(value) || token === "--data-urlencode") {
+      if (/^[^={}"'\s]+=/.test(value) || token === "--data-urlencode") {
         if (token === "--data-urlencode") result.dataPairs.push(value);
         else value.split("&").forEach((pair) => result.dataPairs.push(decodeURIComponentSafe(pair)));
       }
@@ -1061,7 +1117,11 @@ function authenticationErrors(spec, authText, requirements, subject, operationPa
   return errors;
 }
 
-function routePattern(route) {
+// A path key may end in a #fragment to tell operations apart (Box writes
+// /files/{file_id}#get_shared_link); a fragment is never sent, so it is not
+// part of the route a request matches.
+function routePattern(rawRoute) {
+  const route = String(rawRoute).replace(/#.*$/, "");
   return new RegExp(`^${route.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(/\\\{[^}]+\\\}|\{[^}]+\}/g, "[^/]+")}$`);
 }
 
@@ -1587,22 +1647,27 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
       } else if (!/json/.test(formContentType)) {
         const formSchema = resolveSchema(spec, formMedia[1].schema) || {};
         const formProperties = formSchema.properties || {};
-        const sentFields = new Map();
+        const encoding = formMedia[1].encoding || {};
+        const sentBases = new Set();
         for (const pair of curl.dataPairs) {
           const separator = pair.indexOf("=");
-          if (separator > 0) sentFields.set(pair.slice(0, separator), pair.slice(separator + 1));
-        }
-        for (const [name, value] of sentFields) {
-          const fieldSchema = formProperties[name];
-          if (!fieldSchema) {
-            if (!formSchema.additionalProperties && Object.keys(formProperties).length > 0) add(`the request example sends form field '${name}', which is not defined in ${specName}`);
-            continue;
+          if (separator <= 0) continue;
+          const name = pair.slice(0, separator);
+          const value = pair.slice(separator + 1);
+          const field = formFieldSchema(spec, formProperties, encoding, name);
+          if (field.base) sentBases.add(field.base);
+          if (field.problem) {
+            add(`form field '${name}' ${field.problem}`);
+          } else if (!field.schema) {
+            const requiredButUndefined = (formSchema.required || []).includes(field.base);
+            if (!formSchema.additionalProperties && Object.keys(formProperties).length > 0 && !requiredButUndefined) add(`the request example sends form field '${name}', which is not defined in ${specName}`);
+          } else {
+            const problem = parameterValueProblem(spec, { schema: field.schema }, value);
+            if (problem) add(`form field '${name}' ${problem}`);
           }
-          const problem = parameterValueProblem(spec, { schema: fieldSchema }, value);
-          if (problem) add(`form field '${name}' ${problem}`);
         }
         for (const required of formSchema.required || []) {
-          if (!sentFields.has(required) && !resolveSchema(spec, formProperties[required])?.readOnly) {
+          if (!sentBases.has(required) && !resolveSchema(spec, formProperties[required])?.readOnly) {
             add(`the request example leaves out required form field '${required}'`);
           }
         }
@@ -1643,9 +1708,14 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
     if (!requestBody?.content && curl.hasBody) {
       add(`the request example sends a body, but ${operationRef.method} ${operationRef.url} defines no request body`);
     }
-    // A body needs its Content-Type; -F sets multipart itself.
+    // With no Content-Type header, curl sends -d data as
+    // application/x-www-form-urlencoded (Stripe and Twilio document their
+    // APIs that way); -F sets multipart itself and --json sets JSON.
     if (requestBody?.content && curl.hasBody && !curl.multipart && !curl.headers.has("content-type")) {
-      add(`the request example sends a body without a Content-Type header; the spec's request body types are ${Object.keys(requestBody.content).join(", ")}`);
+      const types = Object.keys(requestBody.content);
+      if (!types.some((type) => /x-www-form-urlencoded|^\*\/\*$|^application\/\*$/i.test(type))) {
+        add(`the request example sends its body as application/x-www-form-urlencoded (curl's default for -d with no Content-Type header), but the spec's request body types are ${types.join(", ")}; add -H "Content-Type: ${types[0]}"`);
+      }
     }
     if (requestBody?.required === true && !curl.hasBody) {
       add(`the request example sends no body, but the spec requires one`);
@@ -1670,7 +1740,7 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
       } else {
         // Path parameter values against their schemas.
         const names = (match.route.match(/\{([^}]+)\}/g) || []).map((entry) => entry.slice(1, -1));
-        const capture = new RegExp(`^${match.route.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(/\\\{[^}]+\\\}|\{[^}]+\}/g, "([^/]+)")}$`).exec(rawPath);
+        const capture = new RegExp(`^${match.route.replace(/#.*$/, "").replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(/\\\{[^}]+\\\}|\{[^}]+\}/g, "([^/]+)")}$`).exec(rawPath);
         names.forEach((name, position) => {
           const parameter = specParameters.find((candidate) => candidate.in === "path" && candidate.name === name);
           const value = capture?.[position + 1] === undefined ? undefined : decodeURIComponentSafe(capture[position + 1]);
@@ -1689,25 +1759,27 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
       if (apiKeyQueryNames.has(name)) {
         continue;
       }
-      // deepObject parameters are sent as name[key]=value.
-      const deep = name.match(/^([^[\]]+)\[([^[\]]+)\]$/);
-      const baseName = deep ? deep[1] : name;
-      sentQueryNames.add(baseName);
-      let defined = specParameters.find((parameter) => parameter.in === "query" && parameter.name === name);
-      let schema = defined ? resolveSchema(spec, defined.schema) : null;
-      if (!defined && deep) {
-        defined = specParameters.find((parameter) => parameter.in === "query" && parameter.name === baseName);
-        const objectSchema = defined ? resolveSchema(spec, defined.schema) || {} : null;
-        if (defined && objectSchema.properties && !(deep[2] in objectSchema.properties) && !objectSchema.additionalProperties) {
-          add(`query parameter '${name}': '${deep[2]}' is not a key of '${baseName}' in ${specName}`);
-          continue;
-        }
-        schema = objectSchema?.properties?.[deep[2]] ? resolveSchema(spec, objectSchema.properties[deep[2]]) : null;
+      // Read the way OpenAPI serialises query parameters, as form fields are:
+      // deepObject name[key][0]=value, exploded arrays as repeated names,
+      // exploded objects as their own keys.
+      const exact = specParameters.find((parameter) => parameter.in === "query" && parameter.name === name);
+      const queryProperties = Object.fromEntries(specParameters.filter((parameter) => parameter.in === "query").map((parameter) => [parameter.name, parameter.schema || {}]));
+      const queryEncoding = Object.fromEntries(specParameters.filter((parameter) => parameter.in === "query").map((parameter) => [parameter.name, { style: parameter.style, explode: parameter.explode }]));
+      const field = exact ? { base: name, schema: resolveSchema(spec, exact.schema) } : formFieldSchema(spec, queryProperties, queryEncoding, name);
+      if (exact && field.schema && (field.schema.type === "array") && (exact.explode ?? (exact.style || "form") === "form") && (exact.style || "form") === "form") {
+        field.schema = resolveSchema(spec, field.schema.items) || {};
+      }
+      const defined = specParameters.find((parameter) => parameter.in === "query" && parameter.name === field.base);
+      if (field.base) sentQueryNames.add(field.base);
+      if (field.problem) {
+        add(`query parameter '${name}' ${field.problem}`);
+        continue;
       }
       if (!defined) {
         add(`request example uses query parameter '${name}', which is not defined in ${specName}`);
         continue;
       }
+      const schema = field.schema;
       if (/^\{[^}]+\}$|^<[^>]+>$/.test(value) || !schema) {
         continue; // a visible placeholder, or a key with no schema of its own
       }

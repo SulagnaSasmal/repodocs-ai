@@ -59,21 +59,26 @@ export function lintMarkdown(text, config) {
 }
 
 // Markdown brought in line with the rules: markdownlint's own fixes, then the
-// two rules it cannot fix, which spec descriptions copied into generated docs
+// rules it cannot fix, which spec descriptions copied into generated docs
 // often break:
 // - MD036, a paragraph that is only emphasis, reads as a heading: the
 //   emphasis is dropped and the text kept.
 // - MD028, two blockquotes separated by a blank line (two GitHub alerts in a
 //   row): an HTML comment between them keeps them apart.
+// - MD052, a reference link whose definition is missing ("[1]"): its
+//   brackets are escaped, so it shows as written.
+// - MD059, link text such as "here" or "Link": the text becomes the link's
+//   address without its scheme ("stripe.com/docs/x").
 export function fixMarkdown(text, config) {
   const first = lintMarkdown(text, config);
   if (first.length === 0) return text;
   let current = applyFixes(text, first.map((violation) => violation.raw));
   // The two unfixable rules show up in the first pass; most docs have
   // neither, so most docs are linted once.
-  if (!first.some((violation) => /MD036|MD028/.test(violation.rule))) return current;
-  for (let pass = 0; pass < 3; pass += 1) {
-    const violations = lintMarkdown(current, config).filter((violation) => /MD036|MD028/.test(violation.rule));
+  const unfixable = /MD036|MD028|MD059|MD052/;
+  if (!first.some((violation) => unfixable.test(violation.rule))) return current;
+  for (let pass = 0; pass < 4; pass += 1) {
+    const violations = lintMarkdown(current, config).filter((violation) => unfixable.test(violation.rule));
     if (violations.length === 0) break;
     const lines = current.split("\n");
     for (const violation of violations.sort((left, right) => right.line - left.line)) {
@@ -82,6 +87,20 @@ export function fixMarkdown(text, config) {
         lines[index] = lines[index].replace(/^(\s*)(\*\*|__|\*|_)(.+)\2\s*$/, "$1$3");
       } else if (/MD028/.test(violation.rule) && lines[index].trim() === "") {
         lines.splice(index, 1, "", "<!-- -->", "");
+      } else if (/MD052/.test(violation.rule)) {
+        // A reference link whose definition the spec text left out ("[1]",
+        // "[list]") is shown as the bracketed text it is.
+        const label = /definition: "([^"]+)"/.exec(violation.detail)?.[1];
+        if (label) {
+          const escaped = label.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          lines[index] = lines[index].replace(new RegExp(`(?<!\\\\)\\[(${escaped})\\](?!\\()`, "gi"), "\\[$1\\]");
+        }
+      } else if (/MD059/.test(violation.rule)) {
+        // "[here](https://stripe.com/docs/x)" reads as "stripe.com/docs/x".
+        const text = /\[\[?([^\]]+)\]?\]/.exec(violation.detail)?.[1];
+        if (text) {
+          lines[index] = lines[index].replace(new RegExp(`\\[${text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\]\\(([^)\\s]+)\\)`, "g"), (match, url) => `[${url.replace(/^https?:\/\//, "").replace(/\/$/, "")}](${url})`);
+        }
       }
     }
     current = lines.join("\n");

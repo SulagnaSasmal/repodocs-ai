@@ -967,6 +967,38 @@ function formFieldName(name) {
   return String(name).replace(/[=;@<>"`$\\\r\n\t\u0000-\u001f]/g, "");
 }
 
+// Form fields as name=value pairs, encoded the way OpenAPI says for
+// application/x-www-form-urlencoded: style deepObject gives
+// metadata[order_id]=... and expand[0]=...; the default (style form,
+// explode true) repeats an array's name for each item and sends an object's
+// properties as fields of their own; explode false joins with commas. An
+// empty object or array sends nothing.
+function formPairs(fields, encoding = {}) {
+  const pairs = [];
+  const deep = (prefix, value) => {
+    if (Array.isArray(value)) value.forEach((item, index) => deep(`${prefix}[${index}]`, item));
+    else if (value && typeof value === "object") Object.entries(value).forEach(([key, item]) => deep(`${prefix}[${key}]`, item));
+    else pairs.push([prefix, value]);
+  };
+  for (const [name, value] of fields) {
+    const style = encoding?.[name]?.style || "form";
+    const explode = encoding?.[name]?.explode ?? style === "form";
+    if (value === null || typeof value !== "object") {
+      pairs.push([name, value]);
+    } else if (style === "deepObject") {
+      deep(name, value);
+    } else if (Array.isArray(value)) {
+      if (explode) value.forEach((item) => pairs.push([name, typeof item === "object" ? JSON.stringify(item) : item]));
+      else if (value.length > 0) pairs.push([name, value.map((item) => (typeof item === "object" ? JSON.stringify(item) : item)).join(",")]);
+    } else if (explode) {
+      for (const [key, item] of Object.entries(value)) pairs.push([key, typeof item === "object" ? JSON.stringify(item) : item]);
+    } else if (Object.keys(value).length > 0) {
+      pairs.push([name, Object.entries(value).flat().join(",")]);
+    }
+  }
+  return pairs;
+}
+
 function buildRequestBodyArgs(body, spec = null) {
   if (!body) {
     return [];
@@ -977,9 +1009,19 @@ function buildRequestBodyArgs(body, spec = null) {
     return [`-H "Content-Type: ${shellText(body.type)}"`, `-d '${JSON.stringify(body.value).replace(/'/g, "'\\''")}'`];
   }
   if (body.kind === "form") {
+    // A required map with no entries would send nothing; show one entry.
+    const formSchema = spec ? resolveSchema(spec, body.schema) || {} : {};
+    const shown = fields.map(([name, value]) => {
+      const fieldSchema = resolveSchema(spec, formSchema.properties?.[name]) || {};
+      const entrySchema = fieldSchema.additionalProperties;
+      if (value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 0 && (formSchema.required || []).includes(name) && entrySchema) {
+        return [name, { key: entrySchema === true ? "value" : exampleFor(spec, entrySchema, "request", 1) }];
+      }
+      return [name, value];
+    });
     return [
       `-H "Content-Type: ${shellText(body.type)}"`,
-      ...fields.map(([name, value]) => `--data-urlencode "${formFieldName(name)}=${shellText(fieldText(value))}"`)
+      ...formPairs(shown, body.encoding).map(([name, value]) => `--data-urlencode "${formFieldName(name)}=${shellText(String(value))}"`)
     ];
   }
   if (body.kind === "multipart") {
@@ -1193,11 +1235,13 @@ function isPlaceholderValue(spec, parameter, value) {
 function queryPairs(spec, parameter, value) {
   const encode = (text) => encodeURIComponent(String(text));
   const schema = resolveSchema(spec, parameter.schema) || {};
+  if (parameter.style === "deepObject" && value && typeof value === "object") {
+    // name[key]=value, nested and indexed: lines[0][amount]=1.
+    return formPairs([[parameter.name, value]], { [parameter.name]: { style: "deepObject" } })
+      .map(([name, entry]) => `${encode(name).replace(/%5B/g, "[").replace(/%5D/g, "]")}=${encode(entry)}`);
+  }
   if (value && typeof value === "object" && !Array.isArray(value)) {
     const primitive = Object.entries(value).filter(([, entry]) => entry === null || typeof entry !== "object");
-    if (parameter.style === "deepObject") {
-      return primitive.map(([key, entry]) => `${encode(parameter.name)}[${encode(key)}]=${encode(entry)}`);
-    }
     if (parameter.explode === false) {
       return [`${encode(parameter.name)}=${primitive.map(([key, entry]) => `${encode(key)},${encode(entry)}`).join(",")}`];
     }
@@ -1218,7 +1262,9 @@ function queryPairs(spec, parameter, value) {
 function buildExampleUrl(spec, route, operation, pathItem) {
   const baseUrl = serverUrl(spec, "https://api.example.com").replace(/\/$/, "");
   const parameters = extractParameters(spec, operation, pathItem);
-  let examplePath = route;
+  // A #fragment in a path key (Box: /files/{file_id}#get_shared_link) only
+  // tells operations apart; requests never send it.
+  let examplePath = route.replace(/#.*$/, "");
   const queryParams = [];
 
   for (const parameter of parameters) {

@@ -88,6 +88,9 @@ function declaredNames(node, spec, visited = new Set()) {
     if (current.properties && typeof current.properties === "object") {
       for (const name of Object.keys(current.properties)) names.add(name);
     }
+    if (Array.isArray(current.required)) {
+      for (const name of current.required) names.add(name);
+    }
     for (const keyword of ["allOf", "oneOf", "anyOf"]) {
       if (Array.isArray(current[keyword])) current[keyword].forEach(visit);
     }
@@ -180,6 +183,11 @@ function forContext(node, context, id, seen = new Map(), partOfAllOf = false, sp
   const refToPart = typeof node.$ref === "string" && partComponents(spec).has(node.$ref) && Object.keys(node).length === 1;
   if (!partOfAllOf && node.additionalProperties === undefined && !node.patternProperties && node.unevaluatedProperties === undefined) {
     if (declaresProperties && !composed) {
+      // A required name the spec forgot to define (Box: required [id] next
+      // to properties {login}) is still allowed: JSON Schema only requires it.
+      for (const name of Array.isArray(node.required) ? node.required : []) {
+        if (!(name in copy.properties)) copy.properties[name] = {};
+      }
       copy.additionalProperties = false;
     } else if (composed || refToPart) {
       const { names, open } = declaredNames(node, spec);
@@ -578,7 +586,8 @@ function bestOptionErrors(errors, reportable = () => true, ajv = null) {
     // The written-in "or null" option says nothing useful about a non-null value.
     const considered = options.filter((option) => !(option?.[NULL_OPTION] && failure.data !== null));
     const perOption = considered.map((option) => optionErrors(ajv, option, failure.data, failure.instancePath, reportable));
-    const produced = new Set(perOption.flat().map(signature));
+    const leftOut = options.filter((option) => !considered.includes(option)).flatMap((option) => optionErrors(ajv, option, failure.data, failure.instancePath, reportable));
+    const produced = new Set([...perOption.flat(), ...leftOut].map(signature));
     // Errors an option produced, under any path.
     const withinChoice = (error) => produced.has(signature(error)) && (error.instancePath === failure.instancePath || error.instancePath.startsWith(`${failure.instancePath}/`));
     kept = kept.filter((error) => !withinChoice(error));
