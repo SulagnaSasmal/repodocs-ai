@@ -8,6 +8,7 @@ import { parse as parseShell } from "shell-quote";
 import { countSections, fencedCode, inlineCode, inlineCodeSpans, proseOnly, sectionRange, sectionText as markdownSection, tables as markdownTables, withoutFencedCode } from "./lib/markdown-doc.mjs";
 import { readText } from "./lib/text-file.mjs";
 import { parseSpecText } from "./lib/spec-loader.mjs";
+import { schemaContradictions } from "./lib/schema-check.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1385,7 +1386,10 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
   if (contentTypeNote && !bodyMedia.includes(contentTypeNote)) {
     add(`the Request Body says Content type: ${contentTypeNote}, but the spec's request body types are ${bodyMedia.join(", ") || "none"}`);
   }
-  const tableSchema = requestSchemaJson || resolveSchema(spec, Object.values(requestBody?.content || {})[0]?.schema);
+  // The table documents the content type the section names; without a note,
+  // the JSON body, then the first type the spec lists.
+  const notedSchema = contentTypeNote ? requestBody?.content?.[contentTypeNote]?.schema : undefined;
+  const tableSchema = resolveSchema(spec, notedSchema) || requestSchemaJson || resolveSchema(spec, Object.values(requestBody?.content || {})[0]?.schema);
   const tableShapes = expandShapes(spec, tableSchema);
   if (tableShapes.length > 0 && bodyRows.length > 0) {
     const bodyIsRequired = requestBody?.required === true;
@@ -2226,6 +2230,14 @@ async function main() {
       if (missing.length > 0) {
         warnings.push(`${path.basename(filePath)}: ${missing.length} operation(s) have no doc: ${missing.slice(0, 10).join(", ")}${missing.length > 10 ? ", ..." : ""}`);
       }
+    }
+  }
+
+  // Contradictions in the specs' own schemas, settled as their authors meant:
+  // reported once each, since no doc author can fix them.
+  for (const { filePath, spec } of specs) {
+    for (const contradiction of schemaContradictions(spec)) {
+      warnings.push(`${path.basename(filePath)} contradicts itself: ${contradiction}`);
     }
   }
 

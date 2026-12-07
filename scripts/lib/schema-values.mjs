@@ -48,7 +48,12 @@ function resolveUncached(spec, schema, depth = 0) {
   delete merged.allOf;
   for (const part of resolved.allOf) {
     const candidate = resolveSchema(spec, part, depth + 1) || {};
-    Object.assign(merged.properties, candidate.properties || {});
+    for (const [name, propertySchema] of Object.entries(candidate.properties || {})) {
+      // Both parts constrain a property both define: a later part's keywords
+      // apply on top of an earlier part's (Cloudflare narrows id to
+      // { type: string } after a part that gives its pattern and example).
+      merged.properties[name] = name in merged.properties ? layered(spec, merged.properties[name], propertySchema, depth) : propertySchema;
+    }
     merged.required.push(...(candidate.required || []));
     for (const key of ["type", "description", "format", "enum", "pattern", "minLength", "maxLength", "minimum", "maximum", "items", "nullable", "readOnly", "writeOnly", "additionalProperties", "oneOf", "anyOf"]) {
       if (merged[key] === undefined && candidate[key] !== undefined) {
@@ -57,10 +62,47 @@ function resolveUncached(spec, schema, depth = 0) {
     }
   }
   merged.required = [...new Set(merged.required)];
+  // A type that contradicts every allOf part's type (Cloudflare: errors is
+  // { type: object, allOf: [an array schema] }): the parts win, as in the
+  // validator (schema-check.mjs).
+  if (resolved.type !== undefined) {
+    const own = [].concat(resolved.type);
+    const partTypes = resolved.allOf.map((part) => resolveSchema(spec, part, depth + 1)).filter((part) => part?.type !== undefined);
+    const fromParts = partTypes.length > 0 ? [].concat(partTypes[partTypes.length - 1].type) : [];
+    if (fromParts.length > 0 && !own.some((type) => fromParts.includes(type) || (type === "integer" && fromParts.includes("number")) || (type === "number" && fromParts.includes("integer")))) {
+      merged.type = partTypes[partTypes.length - 1].type;
+      if (partTypes[partTypes.length - 1].items) merged.items = partTypes[partTypes.length - 1].items;
+    }
+  }
   if (!merged.type && Object.keys(merged.properties).length > 0) {
     merged.type = "object";
   }
   return merged;
+}
+
+// One property's schema from two allOf parts: the later part's keywords on
+// top of the earlier part's, as the validator merges them (schema-check.mjs).
+function layered(spec, earlier, later, depth = 0) {
+  const under = resolveSchema(spec, earlier, depth + 1);
+  const over = resolveSchema(spec, later, depth + 1);
+  if (!under || !over || under === over) return over || under || later;
+  // A later part that lists the values itself, or gives a type the earlier
+  // part rules out, replaces it (Cloudflare: result is { enum: [null] } in a
+  // failure envelope, after an object in the success one).
+  if (over.enum !== undefined || over.const !== undefined) return over;
+  const underTypes = [].concat(under.type || []);
+  const overTypes = [].concat(over.type || []);
+  const compatible = (type) => underTypes.includes(type) || (type === "integer" && underTypes.includes("number")) || (type === "number" && underTypes.includes("integer"));
+  if (underTypes.length > 0 && overTypes.length > 0 && !overTypes.some(compatible)) return over;
+  const result = { ...under, ...over };
+  // A type of its own settles a choice the earlier part left open.
+  if (overTypes.length > 0 || over.oneOf || over.anyOf) {
+    if (!over.oneOf) delete result.oneOf;
+    if (!over.anyOf) delete result.anyOf;
+  }
+  if (under.properties && over.properties) result.properties = { ...under.properties, ...over.properties };
+  if (under.required || over.required) result.required = [...new Set([...(under.required || []), ...(over.required || [])])];
+  return result;
 }
 
 // The shapes a schema allows: each oneOf/anyOf option, flattened, or itself.
@@ -462,6 +504,17 @@ export function exampleFor(spec, schema, mode = "any", depth = 0, path = "", cha
   if (Array.isArray(variants) && variants.length > 0) {
     const first = expandShapes(spec, resolved)[0];
     if (first && first !== resolved && !(first.oneOf || first.anyOf)) {
+      // A field the base and the option both define takes the option's
+      // narrower keywords (an enum or pattern the base leaves open), so the
+      // example fits the option it shows.
+      const option = expandShapes(spec, variants[0])[0];
+      if (option?.properties && resolved.properties) {
+        const properties = { ...first.properties };
+        for (const name of Object.keys(resolved.properties)) {
+          if (name in option.properties) properties[name] = layered(spec, option.properties[name], resolved.properties[name], depth);
+        }
+        return exampleFor(spec, { ...first, properties }, mode, depth, path, changes);
+      }
       return exampleFor(spec, first, mode, depth, path, changes);
     }
     return exampleFor(spec, variants[0], mode, depth + 1, path, changes);
@@ -489,7 +542,8 @@ export function exampleFor(spec, schema, mode = "any", depth = 0, path = "", cha
       return payload;
     }
     case "array": {
-      const count = Math.max(1, typeof resolved.minItems === "number" ? resolved.minItems : 1);
+      // One item to show the shape, more if minItems asks, none if maxItems is 0.
+      const count = Math.min(Math.max(1, typeof resolved.minItems === "number" ? resolved.minItems : 1), typeof resolved.maxItems === "number" ? resolved.maxItems : Infinity);
       return Array.from({ length: Math.min(count, 5) }, (_, item) => exampleFor(spec, resolved.items, mode, depth + 1, `${path}[]`, item === 0 ? changes : null));
     }
     case "integer":

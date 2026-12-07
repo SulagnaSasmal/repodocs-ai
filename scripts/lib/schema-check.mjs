@@ -101,6 +101,50 @@ function declaredNames(node, spec, visited = new Set()) {
   return { names, open };
 }
 
+// Contradictions in a spec's own schemas that no example can satisfy
+// (Cloudflare: errors is { type: object, allOf: [an array schema] }). The
+// check settles each one the way the spec's author evidently meant, and lists
+// it here so the run can say so, instead of failing every doc that uses it.
+const contradictions = new WeakMap();
+function noteContradiction(spec, text) {
+  if (!spec || typeof spec !== "object") return;
+  if (!contradictions.has(spec)) contradictions.set(spec, new Set());
+  contradictions.get(spec).add(text);
+}
+export function schemaContradictions(spec) {
+  return [...(contradictions.get(spec) || [])];
+}
+
+// The JSON types a schema allows, or null when it does not say.
+function typesOf(spec, schema, depth = 0) {
+  const resolved = typeof schema?.$ref === "string" ? resolveLocal(spec, schema.$ref) : schema;
+  if (!resolved || typeof resolved !== "object" || depth > 6) return null;
+  let types = null;
+  if (resolved.type !== undefined) types = new Set([].concat(resolved.type));
+  else if (resolved.properties) types = new Set(["object"]);
+  else if (resolved.items) types = new Set(["array"]);
+  if (types && resolved.nullable === true) types.add("null");
+  if (!types && Array.isArray(resolved.anyOf || resolved.oneOf)) {
+    // The types of the options, when every option says.
+    const options = (resolved.anyOf || resolved.oneOf).map((option) => typesOf(spec, option, depth + 1));
+    if (options.length > 0 && options.every(Boolean)) types = new Set(options.flatMap((option) => [...option]));
+  }
+  if (Array.isArray(resolved.enum) && resolved.enum.length > 0) {
+    // An enum narrows the types to those of its values ({ type: object,
+    // enum: [null], nullable: true } allows only null).
+    const valueTypes = new Set(resolved.enum.map((value) => (value === null ? "null" : Array.isArray(value) ? "array" : typeof value === "number" ? (Number.isInteger(value) ? "integer" : "number") : typeof value)));
+    types = types ? new Set([...types].filter((type) => valueTypes.has(type) || (type === "number" && valueTypes.has("integer")))) : valueTypes;
+  }
+  if (types?.has("number")) types.add("integer");
+  for (const part of Array.isArray(resolved.allOf) ? resolved.allOf : []) {
+    const partTypes = typesOf(spec, part, depth + 1);
+    if (!partTypes) continue;
+    types = types ? new Set([...types].filter((type) => partTypes.has(type) || (type === "integer" && partTypes.has("number")))) : partTypes;
+  }
+  return types;
+}
+const disjoint = (left, right) => left && right && ![...left].some((type) => right.has(type) || (type === "integer" && right.has("number")) || (type === "number" && right.has("integer")));
+
 // Marks the "or null" option written in for a nullable schema with no type.
 const NULL_OPTION = "x-repodocs-null-option";
 
@@ -123,7 +167,19 @@ function forContext(node, context, id, seen = new Map(), partOfAllOf = false, sp
   }
   const copy = {};
   seenHere.set(node, copy);
+  // A type that contradicts the schema's own allOf parts: the parts win.
+  let skipType = false;
+  if (node.type !== undefined && Array.isArray(node.allOf)) {
+    const own = new Set([].concat(node.type));
+    if (node.nullable === true) own.add("null");
+    const fromParts = typesOf(spec, { allOf: node.allOf });
+    if (disjoint(own, fromParts)) {
+      skipType = true;
+      noteContradiction(spec, `a schema says type ${[...own].join(" or ")}, but its allOf parts say ${[...fromParts].join(" or ")}; the allOf parts were used${node.description ? ` ("${String(node.description).slice(0, 60)}")` : ""}`);
+    }
+  }
   for (const [name, value] of Object.entries(node)) {
+    if (skipType && name === "type") continue;
     if (name === "$ref" && typeof value === "string" && value.startsWith("#/components/schemas/")) {
       copy.$ref = `${id}${value}`;
     } else if (name === "$ref" && typeof value === "string" && value.startsWith("#/")) {
@@ -140,9 +196,12 @@ function forContext(node, context, id, seen = new Map(), partOfAllOf = false, sp
       // template field) is checked once, here, against the parts merged; the
       // parts themselves leave it open (see sharedProperties).
       const shared = sharedPropertiesOf(spec, node);
+      // A name an enclosing allOf merges itself is left to that allOf.
+      const mergedOutside = sharedProperties(spec).get(node);
       if (shared.size > 0) {
         copy.properties = copy.properties || {};
         for (const [property, schemas] of shared) {
+          if (mergedOutside?.has(property)) continue;
           copy.properties[property] = forContext(mergeSchemas(spec, schemas), context, id, new Map(), false, spec, inlining);
         }
       }
@@ -281,6 +340,19 @@ function sharedProperties(spec) {
           for (const name of shared.keys()) if (member.properties?.[name]) names.add(name);
           open.set(member, names);
         }
+        // A part that is itself an allOf would merge the name again, without
+        // the parts after it: mark it, so it leaves the name to this allOf.
+        const composites = (parts, depth = 0) => {
+          for (const part of parts) {
+            const target = typeof part?.$ref === "string" ? resolveLocal(spec, part.$ref) : part;
+            if (!target || typeof target !== "object" || !Array.isArray(target.allOf) || depth > 6) continue;
+            const names = open.get(target) || new Set();
+            for (const name of shared.keys()) names.add(name);
+            open.set(target, names);
+            composites(target.allOf, depth + 1);
+          }
+        };
+        composites(node.allOf);
       }
     }
     for (const child of Object.values(node)) walk(child);
@@ -292,10 +364,20 @@ function sharedProperties(spec) {
 
 // Several schemas for one property merged into one: properties merged by
 // name (recursively), array items merged, required lists joined, allOf parts
-// kept; for any other keyword the first schema's value is used.
+// kept; for any other keyword the last schema's value is used.
 function mergeSchemas(spec, schemas, depth = 0) {
   const resolved = schemas.map((schema) => (typeof schema?.$ref === "string" ? resolveLocal(spec, schema.$ref) : schema)).filter((schema) => schema && typeof schema === "object");
   if (resolved.length <= 1 || depth > 6) return resolved[0] || {};
+  // Parts that disagree on the type (a success envelope's result object, a
+  // failure envelope's result null): the later part overrides.
+  const partTypes = resolved.map((schema) => typesOf(spec, schema));
+  for (let index = resolved.length - 1; index > 0; index -= 1) {
+    const earlier = partTypes.slice(0, index).find((types) => disjoint(types, partTypes[index]));
+    if (earlier) {
+      noteContradiction(spec, `allOf parts give one property types that cannot both hold (${[...earlier].join(" or ") || "nothing"}, then ${[...partTypes[index]].join(" or ") || "nothing"}); the later part was used`);
+      return mergeSchemas(spec, resolved.slice(index), depth);
+    }
+  }
   const merged = {};
   const properties = new Map();
   const items = [];
@@ -314,7 +396,10 @@ function mergeSchemas(spec, schemas, depth = 0) {
         value.forEach((name) => required.add(name));
       } else if (key === "allOf" && Array.isArray(value)) {
         allOf.push(...value);
-      } else if (!(key in merged)) {
+      } else {
+        // A later part overrides an earlier one (Cloudflare's failure envelope
+        // narrows success to false over the common envelope's true); the
+        // generator reads allOf parts the same way.
         merged[key] = value;
       }
     }
@@ -597,7 +682,11 @@ function bestOptionErrors(errors, reportable = () => true, ajv = null) {
     if (perOption.some((list) => list.length === 0)) {
       continue; // fits an option once nested choices are settled
     }
-    const weight = (list) => list.filter(reportable).length;
+    // An option that turns the value away outright (wrong type, not in its
+    // enum) is a worse fit than one the value matches in kind but gets
+    // details wrong in.
+    const rejects = (list) => list.some((error) => error.instancePath === failure.instancePath && ["type", "enum", "const"].includes(error.keyword));
+    const weight = (list) => (rejects(list) ? 1e6 : 0) + list.filter(reportable).length;
     const best = perOption.reduce((winner, candidate) => (weight(candidate) < weight(winner) ? candidate : winner));
     const already = new Set(kept.map(signature));
     kept.push(...best.filter((error) => !already.has(signature(error))));

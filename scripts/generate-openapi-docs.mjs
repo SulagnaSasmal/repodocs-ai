@@ -763,7 +763,8 @@ function buildParameterRows(spec, parameters) {
       const required = parameter.required ? "yes" : "no";
       const description = tableCell(joinSentenceParts([
         normalizeText(parameter.description, "Needs SME input"),
-        ...(parameter.deprecated ? ["Deprecated"] : []),
+        // deprecated may be set on the parameter or on its schema (Cloudflare).
+        ...(parameter.deprecated || resolveSchema(spec, parameter.schema)?.deprecated ? ["Deprecated"] : []),
         ...buildConstraintNotes(spec, parameter.schema, parameter.description)
       ]));
       const row = `| ${tableCell(parameter.name)} | ${type} | ${required} | ${description} |`;
