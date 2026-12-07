@@ -2051,6 +2051,8 @@ function guideCurlErrors(content, relativePath, specs, skipSection = null) {
     const bare = rawUrl.replace(/[?#].*$/, "").replace(/[.,;:]+$/, "").replace(/\/$/, "");
     for (const { filePath, spec } of specs) {
       const sameScheme = (text) => text.replace(/^http:/i, "https:");
+      // A server URL itself (an overview's base URL) is not a call.
+      if (allServerBases(spec).some((candidate) => sameScheme(candidate) === sameScheme(bare))) continue;
       const base = allServerBases(spec).filter((candidate) => candidate && sameScheme(bare).startsWith(`${sameScheme(candidate)}/`)).sort((left, right) => right.length - left.length)[0];
       if (!base) continue;
       const route = decodeURIComponentSafe(sameScheme(bare).slice(sameScheme(base).length));
@@ -2069,7 +2071,9 @@ function guideCurlErrors(content, relativePath, specs, skipSection = null) {
     const [, verb, named] = found;
     // Written as code (`GET /folders/{id}`), it is a call the reader will
     // make: an error when the spec lacks it. In plain prose, a warning.
-    const asCode = prose[found.index - 1] === "`";
+    // In an endpoint doc (skipSection set) such text is usually copied from
+    // the spec's own descriptions, so it stays a warning there.
+    const asCode = prose[found.index - 1] === "`" && !skipSection;
     const report = asCode ? (message) => errors.push(message) : (message) => warnings.push(message);
     // A trailing slash names the same resource ("/admin/identities/").
     const route = named.replace(/[.,;:]+$/, "").replace(/(.)\/$/, "$1");
