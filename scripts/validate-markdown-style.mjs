@@ -33,13 +33,22 @@ const warnings = [];
 let checked = 0;
 const configsUsed = new Set();
 for (const docPath of targets.docPaths) {
-  const config = lintConfigFor(docPath);
+  let config;
+  try {
+    config = lintConfigFor(docPath);
+  } catch (error) {
+    errors.push(`the .markdownlint.json above ${path.relative(process.cwd(), docPath) || "."} could not be read: ${String(error?.message || error).split("\n")[0]}`);
+    continue;
+  }
   const files = await markdownFiles(docPath);
   if (!config) {
     warnings.push(`${path.relative(process.cwd(), docPath) || "."}: no .markdownlint.json was found above the docs, so Markdown style was not checked. init creates one; add it to check what the CI lint step will check`);
     continue;
   }
   configsUsed.add(path.relative(process.cwd(), config.file) || config.file);
+  if (config.bom) {
+    errors.push(`${path.relative(process.cwd(), config.file) || config.file}: starts with a byte-order mark, which markdownlint-cli in the CI lint step cannot read (it exits with a JSON error); save the file as UTF-8 without a BOM`);
+  }
   for (const file of files) {
     checked += 1;
     for (const violation of lintMarkdown(await readText(file), config.config)) {

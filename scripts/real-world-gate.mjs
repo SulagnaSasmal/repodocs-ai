@@ -113,6 +113,9 @@ async function main() {
       await rm(workspace, { recursive: true, force: true });
       await mkdir(path.join(workspace, "openapi"), { recursive: true });
       await copyFile(specPath, path.join(workspace, "openapi", entry.file));
+      // The lint config init writes, so the Markdown style check runs as it
+      // does in an adopter's repository.
+      await copyFile(path.join(root, ".markdownlint.json"), path.join(workspace, ".markdownlint.json"));
 
       const generated = await run(["generate", `openapi/${entry.file}`, "generated", "--owner", "real-world-gate"], workspace, limits.generateSeconds);
       result.generateSeconds = generated.seconds;

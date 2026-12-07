@@ -60,6 +60,7 @@ async function collectFromTarget(target, extensions) {
 }
 
 const skippedSpecs = [];
+const unreadableSpecs = [];
 
 async function loadSpecs(specTargets) {
   const files = [];
@@ -70,7 +71,15 @@ async function loadSpecs(specTargets) {
 
   for (const filePath of files) {
     const raw = await readText(filePath);
-    const spec = parseSpecText(raw, filePath);
+    let spec;
+    try {
+      spec = parseSpecText(raw, filePath);
+    } catch (error) {
+      // A spec that does not parse fails the check with what is wrong in it,
+      // not a stack trace.
+      unreadableSpecs.push(`${path.basename(filePath)} could not be read: ${String(error?.message || error).split("\n")[0]}`);
+      continue;
+    }
 
     if (spec?.openapi && spec?.paths) {
       specs.push({ filePath, spec });
@@ -132,7 +141,8 @@ function curlCommands(text) {
   const commands = [];
   const lines = String(text || "").split("\n");
   for (let index = 0; index < lines.length; index += 1) {
-    const start = /^\s*(?:\$\s+)?(curl\b.*)$/.exec(lines[index]);
+    // A prefix that runs curl ("time curl", "sudo curl", "VAR=1 curl") does not hide it.
+    const start = /^\s*(?:\$\s+)?(?:(?:time|sudo|command|exec|nohup|env)\s+|[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(curl\b.*)$/.exec(lines[index]);
     if (!start) continue;
     let command = start[1];
     // A command continues after a trailing backslash, or while a quoted
@@ -528,6 +538,9 @@ function unquotedLookalikes(text) {
       found.add("typographic quotes (\u201C \u201D or \u2018 \u2019), which a shell sends as part of the value; use straight quotes");
     } else if (/[\u00A0\u2007\u202F\u200B\u2060\uFEFF]/.test(character)) {
       found.add(`a no-break or zero-width space (U+${character.codePointAt(0).toString(16).toUpperCase().padStart(4, "0")}), which a shell does not treat as a space, so the words around it run together`);
+    } else if (/[\u2010-\u2015\u2212]/.test(character) && /\s/.test(text[position - 1] || " ") && /[A-Za-z-]/.test(text[position + 1] || "")) {
+      // A word processor turns -X into \u2013X: curl does not read it as an option.
+      found.add(`a dash (${character}${text[position + 1]}) where curl needs a hyphen (-${text[position + 1]}); curl does not read it as an option`);
     }
   }
   return [...found];
@@ -614,8 +627,11 @@ function formFieldSchema(spec, properties, encoding, name) {
     }
   }
   if (segments.length === 0) {
-    const scalar = (schema.anyOf || schema.oneOf) ? expandSharedShapes(spec, schema).find((shape) => !["object", "array"].includes(kindOf(shape))) : null;
-    if (scalar) return { base, schema };
+    // One value for "an object, or an empty string" (Stripe): it must fit
+    // the single-value options, so read it through those.
+    const scalars = (schema.anyOf || schema.oneOf) ? expandSharedShapes(spec, schema).filter((shape) => !["object", "array"].includes(kindOf(shape))) : [];
+    if (scalars.length === 1) return { base, schema: scalars[0] };
+    if (scalars.length > 1) return { base, schema };
     const type = kindOf(schema);
     const style = encoding[base]?.style || "form";
     const exploded = encoding[base]?.explode ?? style === "form";
@@ -913,7 +929,7 @@ function parameterValueProblem(spec, parameter, value) {
   const schema = resolveSchema(spec, parameter.schema) || {};
   const type = [].concat(schema.type || []).find((candidate) => candidate !== "null");
   if (Array.isArray(schema.enum) && !schema.enum.map(String).includes(value)) {
-    return `uses '${value}', which is not one of its allowed values (${schema.enum.join(", ")})`;
+    return `uses '${value}', which is not one of its allowed values (${schema.enum.map((option) => (option === "" ? '""' : option)).join(", ")})`;
   }
   const typed = type === "integer" ? (/^-?\d+$/.test(value) ? Number(value) : undefined)
     : type === "number" ? (/^-?\d+(\.\d+)?$/.test(value) ? Number(value) : undefined)
@@ -949,10 +965,38 @@ function basicType(spec, schema) {
   return null;
 }
 
-function serverBases(spec) {
-  return (spec.servers || []).map((server) =>
+// The servers a call goes to: an operation's own servers, then its path's,
+// then the spec's (OpenAPI lets each level override the one above it).
+function serverBases(spec, pathItem = null, operation = null) {
+  const servers = operation?.servers?.length ? operation.servers : pathItem?.servers?.length ? pathItem.servers : spec.servers;
+  return (servers || []).map((server) =>
     String(server.url || "").replace(/\{([^}]+)\}/g, (match, name) => String(server.variables?.[name]?.default ?? server.variables?.[name]?.enum?.[0] ?? match)).replace(/\/$/, "")
   );
+}
+
+// Every server any operation in the spec uses, for code that may call any of them.
+const allBasesCache = new WeakMap();
+function allServerBases(spec) {
+  if (!allBasesCache.has(spec)) {
+    const bases = new Set(serverBases(spec));
+    for (const pathItem of Object.values(spec.paths || {})) {
+      for (const base of serverBases(spec, pathItem)) bases.add(base);
+      for (const method of ["get", "put", "post", "delete", "patch", "head", "options"]) {
+        if (pathItem?.[method]) for (const base of serverBases(spec, pathItem, pathItem[method])) bases.add(base);
+      }
+    }
+    allBasesCache.set(spec, [...bases]);
+  }
+  return allBasesCache.get(spec);
+}
+
+// Whether a path (any method, or the one given) is served at a base.
+function servedAt(spec, specRoute, base, method = null) {
+  const pathItem = spec.paths?.[specRoute];
+  if (!pathItem) return false;
+  const sameScheme = (text) => text.replace(/^http:/i, "https:");
+  const methods = method ? [method] : ["get", "put", "post", "delete", "patch", "head", "options"].filter((candidate) => pathItem[candidate]);
+  return methods.some((candidate) => serverBases(spec, pathItem, pathItem[candidate]).some((server) => sameScheme(server) === sameScheme(base)));
 }
 
 function statusCodeAllowed(code, responses) {
@@ -1199,8 +1243,11 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
     } else if (requestJson?.__fromFile) {
       // A placeholder (@<file>, @path/to/...) is fine; a real path shows a
       // reader's local file and hides the body the doc should show.
-      if (/^<[^>]+>$|^path\/to\//.test(requestJson.__fromFile)) {
-        warn(`the request example reads its body from the file '${requestJson.__fromFile}', so the body was not compared with ${specName}`);
+      // A file named next to the command (payload.json) is a common pattern:
+      // worth a warning, since the body is not shown. A path into the
+      // reader's system (/etc/..., ~/..., ../) is not.
+      if (/^<[^>]+>$|^path\/to\//.test(requestJson.__fromFile) || /^[\w.-]+$/.test(requestJson.__fromFile) && !/^\.\.?$/.test(requestJson.__fromFile)) {
+        warn(`the request example reads its body from the file '${requestJson.__fromFile}', so the body was not compared with ${specName}; showing the JSON body lets it be checked`);
       } else {
         add(`the request example reads its body from the local file '${requestJson.__fromFile}'; show the JSON body, or use a placeholder such as @<file>`);
       }
@@ -1550,10 +1597,18 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
     const extra = parseCurl(command);
     const extraMethod = extra.method || (extra.hasBody ? "POST" : "GET");
     const extraUrl = curlUrl(command);
-    const base = extraUrl ? serverBases(spec).filter((candidate) => extraUrl.href.replace(/^http:/, "https:").startsWith(candidate.replace(/^http:/, "https:"))).sort((left, right) => right.length - left.length)[0] : null;
+    const base = extraUrl ? serverBases(spec, match.pathItem, operation).filter((candidate) => extraUrl.href.replace(/^http:/, "https:").startsWith(candidate.replace(/^http:/, "https:"))).sort((left, right) => right.length - left.length)[0] : null;
     const extraPath = extraUrl && base !== undefined && base !== null ? decodeURIComponent(extraUrl.pathname).slice(new URL(base).pathname.replace(/\/$/, "").length) || "/" : null;
     if (extraMethod !== operationRef.method || (extraPath !== null && !routePattern(match.route).test(extraPath))) {
       add(`curl command ${position + 2} in the Request Example sends ${extraMethod} ${extraPath ?? extraUrl?.pathname ?? "(no URL)"}, but this doc describes ${operationRef.method} ${operationRef.url}`);
+    } else if (requestSchemaJson) {
+      // Its JSON body is checked as the first one's is.
+      const body = curlBody(command);
+      if (body.found && !body.parseError) {
+        for (const message of checkJsonValue(spec, body.value, requestSchemaJson, "", "request")) add(`curl command ${position + 2}: ${message} in ${specName}`);
+      } else if (body.found && body.parseError) {
+        add(`curl command ${position + 2} in the Request Example sends a body that is not valid JSON`);
+      }
     }
   }
   if (curlText) {
@@ -1746,13 +1801,21 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
         add(`the request example sends its body as application/x-www-form-urlencoded (curl's default for -d with no Content-Type header), but the spec's request body types are ${types.join(", ")}; add -H "Content-Type: ${types[0]}"`);
       }
     }
+    // -F sends multipart/form-data: wrong for a body the spec only takes
+    // urlencoded or as JSON.
+    if (requestBody?.content && curl.multipart && !curl.headers.has("content-type")) {
+      const types = Object.keys(requestBody.content);
+      if (!types.some((type) => /^multipart\/|^\*\/\*$/i.test(type))) {
+        add(`the request example sends multipart/form-data (curl -F), but the spec's request body types are ${types.join(", ")}`);
+      }
+    }
     if (requestBody?.required === true && !curl.hasBody) {
       add(`the request example sends no body, but the spec requires one`);
     }
   }
 
   // Request example URL: server, path, query parameters.
-  const bases = serverBases(spec).filter((base) => /^https?:\/\//.test(base));
+  const bases = serverBases(spec, match.pathItem, operation).filter((base) => /^https?:\/\//.test(base));
   const exampleUrl = extractCurlUrl(content);
   if (exampleUrl) {
     const base = bases.find((candidate) => exampleUrl.href.startsWith(candidate));
@@ -1922,14 +1985,16 @@ function guideCurlErrors(content, relativePath, specs, skipSection = null) {
         const specName = path.basename(filePath);
         let route;
         let url = null;
+        let calledBase = null;
         if (curl.url) {
           url = curlUrl(command);
           const bare = curl.url.replace(/[?#].*$/, "").replace(/\/$/, "");
           // http and https are the same server for this purpose.
           const sameScheme = (text) => text.replace(/^http:/i, "https:");
-          const base = serverBases(spec).filter((candidate) => candidate && (sameScheme(bare) === sameScheme(candidate) || sameScheme(bare).startsWith(`${sameScheme(candidate)}/`))).sort((a, b) => b.length - a.length)[0];
+          const base = allServerBases(spec).filter((candidate) => candidate && (sameScheme(bare) === sameScheme(candidate) || sameScheme(bare).startsWith(`${sameScheme(candidate)}/`))).sort((a, b) => b.length - a.length)[0];
           if (!base) continue;
           route = decodeURIComponentSafe(sameScheme(bare).slice(sameScheme(base).length)) || "/";
+          calledBase = base;
         } else if (curl.varUrl) {
           // The variable holds the server, so the rest is the path.
           route = decodeURIComponentSafe(curl.varUrl.replace(/^\$\{?[A-Za-z_][A-Za-z0-9_]*\}?/, "").replace(/[?#].*$/, "").replace(/\/$/, "")) || "/";
@@ -1941,12 +2006,16 @@ function guideCurlErrors(content, relativePath, specs, skipSection = null) {
         } else {
           continue;
         }
-        const routes = Object.keys(spec.paths || {}).filter((specRoute) => routePattern(specRoute).test(route));
+        // A path is reached only at the servers its operations use.
+        const routes = Object.keys(spec.paths || {}).filter((specRoute) => routePattern(specRoute).test(route) && (!calledBase || servedAt(spec, specRoute, calledBase)));
         if (routes.length === 0) {
-          errors.push(`${relativePath}: a curl example calls ${route}, which ${specName} does not define`);
+          const elsewhere = calledBase && Object.keys(spec.paths || {}).some((specRoute) => routePattern(specRoute).test(route));
+          errors.push(elsewhere
+            ? `${relativePath}: a curl example calls ${route} at ${calledBase}, but ${specName} serves that path at another server`
+            : `${relativePath}: a curl example calls ${route}, which ${specName} does not define`);
           continue;
         }
-        const specRoute = routes.find((candidate) => spec.paths[candidate]?.[method]);
+        const specRoute = routes.find((candidate) => spec.paths[candidate]?.[method] && (!calledBase || servedAt(spec, candidate, calledBase, method)));
         if (!specRoute) {
           errors.push(`${relativePath}: a curl example sends ${method.toUpperCase()} ${route}, but ${specName} defines no ${method.toUpperCase()} for that path`);
           continue;
@@ -1969,6 +2038,11 @@ function guideCurlErrors(content, relativePath, specs, skipSection = null) {
   for (const [, verb, called] of codeText.matchAll(/\b(?:requests|axios|httpx|session|client|http)\.(get|post|put|patch|delete)\(\s*f?["'`](https?:\/\/[^"'`]+)["'`]/gi)) {
     methodFor.set(called, verb.toLowerCase());
   }
+  // fetch(url, { method: "PATCH" }); fetch(url) with no method is a GET.
+  for (const [, called, options] of codeText.matchAll(/\bfetch\(\s*["'`](https?:\/\/[^"'`]+)["'`]\s*(?:,\s*(\{[^}]*\}))?/g)) {
+    const verb = options?.match(/\bmethod\s*:\s*["'`](\w+)["'`]/)?.[1];
+    methodFor.set(called, (verb || "get").toLowerCase());
+  }
   for (const [, called] of codeText.matchAll(/\bwget\b[^\n]*?["']?(https?:\/\/[^\s"']+)/g)) {
     if (!/--method[= ]/.test(called)) methodFor.set(called, "get");
   }
@@ -1977,10 +2051,10 @@ function guideCurlErrors(content, relativePath, specs, skipSection = null) {
     const bare = rawUrl.replace(/[?#].*$/, "").replace(/[.,;:]+$/, "").replace(/\/$/, "");
     for (const { filePath, spec } of specs) {
       const sameScheme = (text) => text.replace(/^http:/i, "https:");
-      const base = serverBases(spec).filter((candidate) => candidate && sameScheme(bare).startsWith(`${sameScheme(candidate)}/`)).sort((left, right) => right.length - left.length)[0];
+      const base = allServerBases(spec).filter((candidate) => candidate && sameScheme(bare).startsWith(`${sameScheme(candidate)}/`)).sort((left, right) => right.length - left.length)[0];
       if (!base) continue;
       const route = decodeURIComponentSafe(sameScheme(bare).slice(sameScheme(base).length));
-      const matching = Object.keys(spec.paths || {}).filter((specRoute) => routePattern(specRoute).test(route));
+      const matching = Object.keys(spec.paths || {}).filter((specRoute) => routePattern(specRoute).test(route) && servedAt(spec, specRoute, base));
       if (matching.length === 0) {
         errors.push(`${relativePath}: a code example calls ${route}, which ${path.basename(filePath)} does not define`);
       } else if (verb && !matching.some((specRoute) => spec.paths[specRoute]?.[verb])) {
@@ -1991,7 +2065,12 @@ function guideCurlErrors(content, relativePath, specs, skipSection = null) {
   // "GET /v3/payout/{id}" in prose: an endpoint the spec should have. A
   // warning, since prose may name another API.
   const prose = withoutFencedCode(content).replace(/^---\n[\s\S]*?\n---\n/, "");
-  for (const [, verb, named] of prose.matchAll(/\b(GET|POST|PUT|PATCH|DELETE)\s+`?(\/[A-Za-z0-9_\-./{}]+)`?/g)) {
+  for (const found of prose.matchAll(/\b(GET|POST|PUT|PATCH|DELETE)\s+`?(\/[A-Za-z0-9_\-./{}]+)`?/g)) {
+    const [, verb, named] = found;
+    // Written as code (`GET /folders/{id}`), it is a call the reader will
+    // make: an error when the spec lacks it. In plain prose, a warning.
+    const asCode = prose[found.index - 1] === "`";
+    const report = asCode ? (message) => errors.push(message) : (message) => warnings.push(message);
     // A trailing slash names the same resource ("/admin/identities/").
     const route = named.replace(/[.,;:]+$/, "").replace(/(.)\/$/, "$1");
     // Only paths that look like this API's: the same first segment, or one
@@ -2008,9 +2087,9 @@ function guideCurlErrors(content, relativePath, specs, skipSection = null) {
     const matchingIn = (spec) => Object.keys(spec.paths || {}).filter((specRoute) => routePattern(specRoute).test(route) || normalizeRoute(specRoute) === normalizeRoute(route));
     const withPath = related.filter(({ spec }) => matchingIn(spec).length > 0);
     if (withPath.length === 0) {
-      warnings.push(`${relativePath}: names ${verb} ${route}, which ${related.map(({ filePath }) => path.basename(filePath)).join(" / ")} does not define`);
+      report(`${relativePath}: names ${verb} ${route}, which ${related.map(({ filePath }) => path.basename(filePath)).join(" / ")} does not define`);
     } else if (!withPath.some(({ spec }) => matchingIn(spec).some((specRoute) => spec.paths[specRoute]?.[verb.toLowerCase()]))) {
-      warnings.push(`${relativePath}: names ${verb} ${route}, but ${withPath.map(({ filePath }) => path.basename(filePath)).join(" / ")} defines no ${verb} for that path`);
+      report(`${relativePath}: names ${verb} ${route}, but ${withPath.map(({ filePath }) => path.basename(filePath)).join(" / ")} defines no ${verb} for that path`);
     }
   }
   return errors;
@@ -2169,14 +2248,16 @@ async function main() {
   const specs = await loadSpecs(specTargets);
   warnings.push(...skippedSpecs);
   if (targets.userMode && specs.length === 0) {
+    for (const problem of unreadableSpecs) console.error(problem);
     console.error(`No OpenAPI 3.x specs found in ${specTargets.map((target) => displayPath(target, displayRoot)).join(", ")}.`);
     process.exitCode = 1;
     return;
   }
 
-  const errors = [];
+  const errors = [...unreadableSpecs];
   const markdownFiles = [];
   let comparedCount = 0;
+  let guidesChecked = 0;
   const documentedOperations = new Map();
   const documentedInFolder = new Map();
 
@@ -2195,7 +2276,11 @@ async function main() {
       } else if (targets.userMode && (/^component:\s*"?endpoint"?\s*$/m.test(content) || /^# Endpoint:/m.test(content) || /## Request Example/.test(content))) {
         errors.push(`${relativePath}: looks like an endpoint doc, but its Endpoint section (Method and URL) is missing or unreadable, so it could not be compared with the spec`);
       }
-      errors.push(...guideCurlErrors(content, relativePath, specs));
+      const before = warnings.length;
+      const guideErrors = guideCurlErrors(content, relativePath, specs);
+      errors.push(...guideErrors);
+      // A doc whose calls or named endpoints were compared counts as checked.
+      if (guideErrors.length > 0 || warnings.length > before || /\bcurl\b|https?:\/\/|\b(?:GET|POST|PUT|PATCH|DELETE)\s+`?\//.test(content)) guidesChecked += 1;
       continue;
     }
 
@@ -2290,6 +2375,11 @@ async function main() {
   }
 
   const skippedCount = markdownFiles.length - comparedCount;
+  if (targets.userMode && comparedCount === 0 && guidesChecked > 0) {
+    console.log(`Checked the API calls in ${guidesChecked} guide(s) in ${checkedLabel} against the OpenAPI spec (no endpoint docs found)${warnings.length > 0 ? `, with ${warnings.length} warning(s) to resolve before publishing.` : "."}`);
+    if (warningReport) process.stderr.write(warningReport);
+    return;
+  }
   if (targets.userMode && comparedCount === 0) {
     console.log(`Skipped OpenAPI example check for ${checkedLabel}: no endpoint docs found, so nothing was compared with the spec.`);
     return;

@@ -698,6 +698,9 @@ function describe(error, kind, prefix) {
     }
     case "additionalProperties": {
       const extra = label ? `${label}.${error.params.additionalProperty}` : error.params.additionalProperty;
+      if (error.params.otherOption) {
+        return `${kind} example field '${extra}' belongs to a different option than the other fields of ${label ? `'${label}'` : `the ${kind} example`}; the spec allows the fields of one option at a time`;
+      }
       return `${kind} example field '${extra}' is not defined`;
     }
     case "unevaluatedProperties": {
@@ -777,8 +780,34 @@ function bestOptionErrors(errors, reportable = () => true, ajv = null) {
     // enum) is a worse fit than one the value matches in kind but gets
     // details wrong in.
     const rejects = (list) => list.some((error) => error.instancePath === failure.instancePath && ["type", "enum", "const"].includes(error.keyword));
-    const weight = (list) => (rejects(list) ? 1e6 : 0) + list.filter(reportable).length;
-    const best = perOption.reduce((winner, candidate) => (weight(candidate) < weight(winner) ? candidate : winner));
+    // A field of the value whose fixed values this option rules out (a
+    // discriminator such as action or type): the value is another option.
+    const childPath = (error) => error.instancePath.startsWith(`${failure.instancePath}/`) && !error.instancePath.slice(failure.instancePath.length + 1).includes("/");
+    const tagMismatch = (list) => list.find((error) => childPath(error) && ["enum", "const"].includes(error.keyword));
+    // Among equal fits, the option that defines more of the value's fields.
+    const keys = failure.data && typeof failure.data === "object" && !Array.isArray(failure.data) ? Object.keys(failure.data) : [];
+    const overlap = (option) => keys.filter((key) => option?.properties && key in option.properties).length;
+    const weight = (list, index) => (rejects(list) ? 1e6 : 0) + (tagMismatch(list) ? 1e3 : 0) + list.filter(reportable).length - overlap(considered[index]) * 0.01;
+    // Every option turns the same field away for its value: the field's
+    // value is wrong, and all the options' values are the allowed ones.
+    const mismatches = perOption.map(tagMismatch);
+    if (mismatches.length > 1 && mismatches.every((error) => error && error.instancePath === mismatches[0].instancePath)) {
+      const allowed = [...new Set(mismatches.flatMap((error) => (error.keyword === "const" ? [error.params.allowedValue] : error.params.allowedValues || [])))];
+      const merged = { ...mismatches[0], keyword: "enum", params: { allowedValues: allowed }, schema: allowed };
+      const already = new Set(kept.map(signature));
+      if (!already.has(signature(merged))) kept.push(merged);
+      continue;
+    }
+    let bestIndex = 0;
+    perOption.forEach((candidate, index) => {
+      if (weight(candidate, index) < weight(perOption[bestIndex], bestIndex)) bestIndex = index;
+    });
+    // A field the chosen option does not define but another option does:
+    // the value mixes two options, which is the thing to say.
+    const best = perOption[bestIndex].map((error) => (error.keyword === "additionalProperties" && error.instancePath === failure.instancePath
+      && considered.some((option, index) => index !== bestIndex && option?.properties && error.params.additionalProperty in option.properties)
+      ? { ...error, params: { ...error.params, otherOption: true } }
+      : error));
     const already = new Set(kept.map(signature));
     kept.push(...best.filter((error) => !already.has(signature(error))));
   }

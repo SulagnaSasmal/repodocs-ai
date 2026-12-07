@@ -418,8 +418,11 @@ function otherServers(spec) {
     : `\n\nOther servers in the spec:\n\n${servers.map((server) => `- ${codeSpan(server.url)}${server.description ? `: ${server.description}` : ""}`).join("\n")}`;
 }
 
-function serverUrl(spec, fallback) {
-  const server = spec.servers?.[0];
+// The first server for a call: an operation's own servers, then its path's,
+// then the spec's (Box sends uploads to upload.box.com).
+function serverUrl(spec, fallback, pathItem = null, operation = null) {
+  const servers = operation?.servers?.length ? operation.servers : pathItem?.servers?.length ? pathItem.servers : spec.servers;
+  const server = servers?.[0];
   const url = normalizeText(server?.url);
   if (!url) {
     return fallback;
@@ -1346,7 +1349,7 @@ function queryPairs(spec, parameter, value) {
 }
 
 function buildExampleUrl(spec, route, operation, pathItem) {
-  const baseUrl = serverUrl(spec, "https://api.example.com").replace(/\/$/, "");
+  const baseUrl = serverUrl(spec, "https://api.example.com", pathItem, operation).replace(/\/$/, "");
   const parameters = extractParameters(spec, operation, pathItem);
   // A #fragment in a path key (Box: /files/{file_id}#get_shared_link) only
   // tells operations apart; requests never send it.

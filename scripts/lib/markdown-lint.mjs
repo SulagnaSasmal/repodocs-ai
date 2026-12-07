@@ -29,7 +29,10 @@ export function lintConfigFor(start) {
     for (const name of CONFIG_NAMES) {
       const file = path.join(directory, name);
       if (fs.existsSync(file)) {
-        const result = { file, config: readConfig(file) };
+        // markdownlint-cli (the CI lint step) cannot read a config that
+        // starts with a byte-order mark, though this module can.
+        const bom = fs.readFileSync(file, "utf8").startsWith("\uFEFF");
+        const result = { file, config: readConfig(file), bom };
         found.set(directory, result);
         return result;
       }

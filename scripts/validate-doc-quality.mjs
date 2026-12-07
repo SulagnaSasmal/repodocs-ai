@@ -141,14 +141,17 @@ const placeholderPatterns = [
   /\{feature-name\}/g,
   /GET\|POST\|PUT\|PATCH\|DELETE/g,
   /Replace with actual [^.\n]+/g,
-  /\bTODO\b/g,
-  /\bFIXME\b/g,
   /\blorem ipsum\b/gi
 ];
+
+// TODO and FIXME: an error in prose; in a code sample ("# TODO: handle
+// pagination in your client") a comment for the reader, so a warning.
+const todoPattern = /\b(?:TODO|FIXME)\b/;
 
 // Checked only in prose: in a code block, {{name}} is template syntax and
 // <insert> may be a real tag in an example.
 const prosePlaceholderPatterns = [
+  todoPattern,
   /<insert[^>]*>/i,
   /<your[-_ ][^>\n]{1,40}>/i,
   /\{\{[^}]*\}\}/,
@@ -369,6 +372,10 @@ async function main() {
         errors.push(`${relativePath}: unresolved placeholder content detected (${label || found[0]})`);
       }
     }
+    const todoInCode = !todoPattern.test(prose) && content.match(todoPattern);
+    if (todoInCode) {
+      warnings.push(`${relativePath}: a code sample contains ${todoInCode[0]}; check it is meant for the reader before publication`);
+    }
 
     // Section structure. A short page may have none; it is worth a look, not a failure.
     if (!content.includes("## ")) {
@@ -381,6 +388,13 @@ async function main() {
 
     // Markdown that renders differently from how it reads.
     markdownProblems(content).forEach((problem) => errors.push(`${relativePath}: ${problem}`));
+    // An MkDocs admonition ("!!! note") indents its body four spaces, which
+    // CommonMark, and so markdownlint here and in the CI lint step, reads
+    // as an indented code block (MD046).
+    const admonition = /^(?:!!!|\?\?\?\+?)[ \t]+[A-Za-z]/m.exec(prose);
+    if (admonition && indentedCode(content).length > 0) {
+      warnings.push(`${relativePath}: line ${lineOf(prose, admonition.index)} starts an MkDocs admonition; markdownlint reads its indented body as an indented code block (MD046), here and in the CI lint step. If your site renders admonitions, set "MD046": false in .markdownlint.json`);
+    }
 
     // Endpoint-specific checks — only run when the doc identifies an HTTP method
     const isEndpointDoc = /- Method: `[A-Z]+`/.test(content);
