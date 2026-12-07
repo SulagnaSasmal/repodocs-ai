@@ -199,7 +199,12 @@ function cleanSpecText(text) {
 // mixes _x_ and *x* or leaves a stray asterisk passes MD037, MD049 and MD050.
 // snake_case words and code spans are left alone.
 function normaliseEmphasis(text) {
-  return String(text).split(/(`+[^`\n]*?`+)/).map((part, index) => (index % 2 === 1 ? part : part
+  // Code spans are still written with \u0000 markers here. A template tag
+  // written around a code span ({{`waitTime`}}) becomes one code span.
+  return String(text).replace(/\{\{\s*`([^`\n]+)`\s*\}\}/g, "\u0000{{$1}}\u0000").split(/(`+[^`\n]*?`+|\u0000+[^\u0000\n]*?\u0000+)/).map((part, index) => (index % 2 === 1 ? part : part
+    // A template tag in spec prose ({{waitTime}}, mustache) is code, shown as
+    // such, not a placeholder someone forgot to fill.
+    .replace(/\{\{[^{}\n]*\}\}/g, (tag) => `\u0000${tag}\u0000`)
     .replace(/(^|[\s([])__(?=\S)([^_\n]*?\S)__(?=$|[\s.,;:!?)\]])/g, "$1**$2**")
     .replace(/(^|[\s([])_(?=\S)([^_\n]*?\S)_(?=$|[\s.,;:!?)\]])/g, "$1*$2*")
     .replace(/\\\*|\*\*(?=\S)([^*\n]*?\S)\*\*|\*(?=[^\s*])([^*\n]*?[^\s*\\])\*|\*/g, (match) => (match === "*" ? "\\*" : match)))).join("");
@@ -211,6 +216,7 @@ function tidyMarkdown(text) {
   const lines = String(text).split("\n");
   const out = [];
   let fence = null;
+  let orderedOffset = 0;
   const isList = (line) => /^\s*(?:[-*+]|\d+[.)])\s+/.test(line);
   const blankBefore = () => {
     if (out.length > 0 && out[out.length - 1].trim() !== "") out.push("");
@@ -240,12 +246,23 @@ function tidyMarkdown(text) {
     }
     if (isList(line)) {
       line = line.replace(/^(\s*)[*+](\s+)/, "$1-$2");
+      // A sub-list is indented to its parent item's text: one indented by a
+      // tab or by fewer spaces (" - a" under "1. b") is otherwise not nested,
+      // or nested too deep for MD007, once tabs become spaces.
+      const topLevel = /^((?:[-*+]|\d+[.)])[ \t]+)/.exec(line);
+      if (topLevel) {
+        orderedOffset = topLevel[1].replace(/\t/g, " ").length;
+      } else if (orderedOffset > 0) {
+        const indent = /^([ \t]*)/.exec(line)[1];
+        if (indent.includes("\t") || indent.length < orderedOffset) line = `${" ".repeat(orderedOffset)}${line.trimStart()}`;
+      }
       if (out.length > 0 && out[out.length - 1].trim() !== "" && !isList(out[out.length - 1]) && !/^\s+\S/.test(out[out.length - 1])) out.push("");
       out.push(line);
       const next = lines[index + 1];
       if (next !== undefined && next.trim() !== "" && !isList(next) && !/^\s+\S/.test(next)) out.push("");
       continue;
     }
+    if (line.trim() !== "" && !/^\s/.test(line)) orderedOffset = 0;
     out.push(normaliseEmphasis(line));
   }
   // A fence the spec never closes would turn the rest of the doc into code.
@@ -264,6 +281,12 @@ function codeSpan(value) {
   const longest = Math.max(...(text.match(/`+/g) || [""]).map((run) => run.length));
   const fence = "\u0000".repeat(longest + 1);
   return `${fence} ${text} ${fence}`;
+}
+
+// An enum value as code. The empty string is shown as "", since an empty
+// code span renders as two backticks.
+function enumSpan(value) {
+  return value === "" ? '\u0000""\u0000' : codeSpan(value);
 }
 
 // A fenced code block whose fence is longer than any backtick run inside it,
@@ -289,14 +312,37 @@ function localDate() {
 // they cannot add a second "## Authentication" to a generated doc.
 function demoteHeadings(text) {
   const source = tidyMarkdown(cleanSpecText(text));
-  const levels = [...source.matchAll(/^(#{1,6})\s+/gm)].map((match) => match[1].length);
+  // Headings outside fenced code only.
+  const lines = source.split("\n");
+  let fence = null;
+  const headingAt = lines.map((line) => {
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fence) {
+      if (fenceMatch && fenceMatch[1][0] === fence[0] && fenceMatch[1].length >= fence.length) fence = null;
+      return null;
+    }
+    if (fenceMatch) {
+      fence = fenceMatch[1];
+      return null;
+    }
+    return /^(#{1,6})(\s+)/.exec(line);
+  });
+  const levels = headingAt.filter(Boolean).map((match) => match[1].length);
   if (levels.length === 0) {
     return source;
   }
   // The spec's highest heading becomes ###, and every other heading keeps its
-  // distance from it, so the hierarchy never skips a level.
+  // distance from it, but never more than one level below the heading before
+  // it (or below the doc's ## section), so the hierarchy never skips (MD001).
   const shift = 3 - Math.min(...levels);
-  return source.replace(/^(#{1,6})(\s+)/gm, (match, hashes, space) => `${"#".repeat(Math.min(Math.max(hashes.length + shift, 3), 6))}${space}`);
+  let previous = 2;
+  return lines.map((line, index) => {
+    const match = headingAt[index];
+    if (!match) return line;
+    const level = Math.min(Math.max(match[1].length + shift, 3), previous + 1, 6);
+    previous = level;
+    return `${"#".repeat(level)}${match[2]}${line.slice(match[0].length)}`;
+  }).join("\n");
 }
 
 function resolveSchema(spec, schema) {
@@ -442,11 +488,11 @@ function buildConstraintNotes(spec, schema, ownerDescription = "") {
 
   const notes = [];
   if (Array.isArray(resolved.enum) && resolved.enum.length > 0) {
-    notes.push(`Allowed values: ${resolved.enum.map((value) => codeSpan(value)).join(", ")}`);
+    notes.push(`Allowed values: ${resolved.enum.map((value) => enumSpan(value)).join(", ")}`);
   }
   const itemSchema = resolved.type === "array" ? resolveSchema(spec, resolved.items) : null;
   if (Array.isArray(itemSchema?.enum) && itemSchema.enum.length > 0) {
-    notes.push(`Allowed values for each item: ${itemSchema.enum.map((value) => codeSpan(value)).join(", ")}`);
+    notes.push(`Allowed values for each item: ${itemSchema.enum.map((value) => enumSpan(value)).join(", ")}`);
   }
   if (resolved.nullable === true || (Array.isArray(resolved.type) && resolved.type.includes("null"))) {
     notes.push("Nullable");
@@ -461,7 +507,7 @@ function buildConstraintNotes(spec, schema, ownerDescription = "") {
     notes.push(`Maximum length: ${resolved.maxLength}`);
   }
   if (resolved.default !== undefined) {
-    notes.push(`Default: ${typeof resolved.default === "object" ? JSON.stringify(resolved.default) : resolved.default}`);
+    notes.push(`Default: ${typeof resolved.default === "object" ? JSON.stringify(resolved.default) : resolved.default === "" ? '""' : resolved.default}`);
   }
   if (resolved.format) {
     notes.push(`Format: ${resolved.format}`);
@@ -608,8 +654,17 @@ function buildAuthenticationText(spec, operation, pathItem = null) {
     ? operation.security
     : (Array.isArray(spec.security) ? spec.security : []);
 
-  if (securityRequirements.length === 0) {
+  // An empty requirement ({}) means the operation can be called without
+  // credentials: with nothing else, no authentication; beside other
+  // requirements, authentication is optional.
+  const isEmpty = (requirement) => Object.keys(requirement || {}).length === 0;
+  const withSchemes = securityRequirements.filter((requirement) => !isEmpty(requirement));
+  if (withSchemes.length === 0) {
     return noSecurityText(spec, extractParameters(spec, operation, pathItem || {}));
+  }
+  if (withSchemes.length < securityRequirements.length) {
+    const optional = summarizeSecuritySchemes(spec, withSchemes, { brief: true });
+    return `Authentication is optional: the operation can be called without credentials${optional.length > 0 ? `, or with ${optional.join(" or ")}` : ""}.`;
   }
 
   const summaries = summarizeSecuritySchemes(spec, securityRequirements, { brief: true });
@@ -861,8 +916,10 @@ function bodyFieldRows(spec, schema, requestBodyIsRequired, prefix = "", depth =
       continue;
     }
     const child = resolveSchema(spec, propertySchema);
-    const choices = child && !child.properties ? (child.oneOf || child.anyOf) : null;
-    if (child?.properties) {
+    // An allOf merge leaves properties: {} on an array, so look for fields.
+    const hasFields = (shape) => Boolean(shape?.properties) && Object.keys(shape.properties).length > 0;
+    const choices = child && !hasFields(child) ? (child.oneOf || child.anyOf) : null;
+    if (hasFields(child) && primaryType(child) !== "array") {
       rows.push(...bodyFieldRows(spec, propertySchema, false, fullName, depth + 1, optionLabel, nextAncestors, seen));
     } else if (Array.isArray(choices) && choices.length > 0) {
       // A field that takes one of several object shapes: list each shape's
@@ -873,9 +930,9 @@ function bodyFieldRows(spec, schema, requestBodyIsRequired, prefix = "", depth =
         const label = `Option ${index + 1} of ${choices.length}${name ? ` (${name})` : ""}. `;
         rows.push(...bodyFieldRows(spec, choice, false, fullName, depth + 1, label, nextAncestors, seen));
       });
-    } else if (child?.type === "array") {
+    } else if (primaryType(child) === "array") {
       const item = resolveSchema(spec, child.items);
-      if (item?.properties) {
+      if (hasFields(item)) {
         rows.push(...bodyFieldRows(spec, child.items, false, `${fullName}[]`, depth + 1, optionLabel, nextAncestors, seen));
       }
     }
@@ -1028,7 +1085,17 @@ function buildRequestBodyArgs(body, spec = null) {
   if (body.kind === "multipart") {
     // Text fields use --form-string, which never reads a file even if the
     // value starts with @ or <. File fields show a placeholder to replace.
-    const properties = resolveSchema(spec, body.schema)?.properties || {};
+    const multipartSchema = resolveSchema(spec, body.schema) || {};
+    const properties = multipartSchema.properties || {};
+    // A map with no named parts (Cloudflare's asset upload) would send
+    // nothing; show one part.
+    const extra = multipartSchema.additionalProperties;
+    if (fields.length === 0 && extra) {
+      const entry = extra === true ? {} : extra;
+      return spec && isFileField(spec, "key", entry, body.encoding)
+        ? ['-F "key=@<file>"']
+        : [`--form-string "key=${shellText(fieldText(spec && extra !== true ? exampleFor(spec, extra, "request", 1) : "value"))}"`];
+    }
     return fields.map(([name, value]) => (spec && isFileField(spec, name, properties[name], body.encoding)
       ? `-F "${formFieldName(name)}=@<file>"`
       : `--form-string "${formFieldName(name)}=${shellText(fieldText(value))}"`));
@@ -1052,6 +1119,10 @@ function buildResponseExample(spec, operation) {
   }
   const built = [];
   const original = mediaExample(spec, media.media, "response", built);
+  if (original === undefined && media.kind !== "json") {
+    // A file or other non-JSON body with no example: say what it is.
+    return { lang: "prose", text: `The response body is \u0000${media.type}\u0000. The spec gives no example of it: Needs SME input.` };
+  }
   if (original === undefined) {
     return JSON.stringify({ status: statusCode, note: "Needs SME input" }, null, 2);
   }

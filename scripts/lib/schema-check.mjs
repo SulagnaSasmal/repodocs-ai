@@ -219,6 +219,13 @@ function forContext(node, context, id, seen = new Map(), partOfAllOf = false, sp
       copy[name] = forContext(value, context, id, seen, false, spec, inlining);
     }
   }
+  const exempt = exemptNames(spec).get(node);
+  if (exempt && copy.additionalProperties !== undefined && copy.additionalProperties !== true) {
+    copy.properties = copy.properties || {};
+    for (const name of exempt) if (!(name in copy.properties)) copy.properties[name] = {};
+    // A count of the part's own properties leaves room for the other parts' names.
+    if (typeof copy.maxProperties === "number") copy.maxProperties += exempt.size;
+  }
   // OpenAPI 3.0 nullable with an enum that leaves null out: 3.0.3 reads the
   // enum as excluding null, but the field is nullable on purpose and real
   // APIs (GitHub's, among others) return null there, so null is allowed.
@@ -236,6 +243,15 @@ function forContext(node, context, id, seen = new Map(), partOfAllOf = false, sp
     if (typeof copy.type === "string") copy.type = [copy.type, "null"];
     else if (Array.isArray(copy.type)) copy.type = [...new Set([...copy.type, "null"])];
     else nullableWrap = true;
+  } else if (Array.isArray(node.allOf) && node.allOf.some((part) => (typeof part?.$ref === "string" ? resolveLocal(spec, part.$ref) : part)?.nullable === true)) {
+    // nullable on one allOf part (Cloudflare: a config row "or null") is
+    // read as the author meant it, for the whole schema; strictly, the other
+    // parts still rule null out.
+    const parts = node.allOf.map((part) => (typeof part?.$ref === "string" ? resolveLocal(spec, part.$ref) : part));
+    if (!parts.every((part) => part?.nullable === true || part?.type === undefined)) {
+      noteContradiction(spec, "an allOf part says nullable, but another part's type rules null out; null was allowed");
+    }
+    nullableWrap = true;
   }
   const declaresProperties = node.properties && typeof node.properties === "object" && Object.keys(node.properties).length > 0;
   const composed = Boolean(node.allOf) || (declaresProperties && Boolean(node.oneOf || node.anyOf));
@@ -286,6 +302,14 @@ function forContext(node, context, id, seen = new Map(), partOfAllOf = false, sp
       }
     }
   }
+  // OpenAPI: a readOnly property in a required list is required in responses
+  // only (and writeOnly in requests only). Another allOf part that requires a
+  // name one part marks readOnly (Cloudflare's batch patches require the id
+  // their base marks readOnly) does not make a request send it.
+  const hiddenElsewhere = hidden ? sharedHidden(spec).get(node)?.get(hidden) : null;
+  if (hiddenElsewhere && Array.isArray(copy.required)) {
+    copy.required = copy.required.filter((name) => !hiddenElsewhere.has(name));
+  }
   if (nullableWrap) {
     return { anyOf: [copy, { type: "null", [NULL_OPTION]: true }] };
   }
@@ -323,10 +347,68 @@ function sharedPropertiesOf(spec, node) {
 // another member: those stay open inside the member, since the allOf checks
 // them merged. WeakMap(member -> Set(names)), per spec.
 const sharedCache = new WeakMap();
+// allOf parts that give "every other property" a schema (additionalProperties)
+// beside a part that names properties of its own (Cloudflare: other keys are
+// strings or null, and count is a number). Read strictly, the first part
+// applies to count too and no value fits; the author meant it for the names
+// no part declares. Map(part -> Set(names the other parts declare)).
+const exemptCache = new WeakMap();
+function exemptNames(spec) {
+  if (!spec || typeof spec !== "object") return new WeakMap();
+  if (exemptCache.has(spec)) return exemptCache.get(spec);
+  const exempt = new WeakMap();
+  const visited = new Set();
+  const walk = (node) => {
+    if (!node || typeof node !== "object" || visited.has(node)) return;
+    visited.add(node);
+    if (Array.isArray(node.allOf)) {
+      const parts = node.allOf.map((part) => (typeof part?.$ref === "string" ? resolveLocal(spec, part.$ref) : part)).filter((part) => part && typeof part === "object");
+      for (const part of parts) {
+        const closed = part.additionalProperties === false;
+        if (!closed && (!part.additionalProperties || typeof part.additionalProperties !== "object")) continue;
+        const names = exempt.get(part) || new Set();
+        for (const member of allOfMembers(spec, node)) {
+          if (member === part) continue;
+          for (const [name, schema] of Object.entries(member.properties || {})) {
+            if (part.properties?.[name]) continue;
+            names.add(name);
+            if (closed) {
+              noteContradiction(spec, `one allOf part allows no properties but its own, but another part defines '${name}'; '${name}' was checked against the part that names it`);
+            } else if (disjoint(typesOf(spec, schema), typesOf(spec, part.additionalProperties))) {
+              noteContradiction(spec, `one allOf part gives every other property type ${[...typesOf(spec, part.additionalProperties)].join(" or ")}, but another part defines '${name}' as ${[...typesOf(spec, schema)].join(" or ")}; '${name}' was checked against the part that names it`);
+            }
+          }
+        }
+        if (names.size > 0) exempt.set(part, names);
+      }
+    }
+    for (const child of Object.values(node)) walk(child);
+  };
+  walk(spec);
+  exemptCache.set(spec, exempt);
+  return exempt;
+}
+
+// For each allOf member, the shared names another member marks readOnly or
+// writeOnly: Map("readOnly" | "writeOnly" -> Set(name)).
+const sharedHiddenCache = new WeakMap();
+function sharedHidden(spec) {
+  if (!spec || typeof spec !== "object") return new WeakMap();
+  sharedProperties(spec);
+  return sharedHiddenCache.get(spec) || new WeakMap();
+}
+function marksHidden(spec, schema, flag, depth = 0) {
+  if (!schema || typeof schema !== "object" || depth > 4) return false;
+  if (schema[flag] === true) return true;
+  if (typeof schema.$ref === "string" && schema.$ref.startsWith("#/") && marksHidden(spec, resolveLocal(spec, schema.$ref), flag, depth + 1)) return true;
+  return Array.isArray(schema.allOf) && schema.allOf.some((part) => marksHidden(spec, part, flag, depth + 1));
+}
+
 function sharedProperties(spec) {
   if (!spec || typeof spec !== "object") return new WeakMap();
   if (sharedCache.has(spec)) return sharedCache.get(spec);
   const open = new WeakMap();
+  const hiddenNames = new WeakMap();
   const visited = new Set();
   const walk = (node) => {
     if (!node || typeof node !== "object" || visited.has(node)) return;
@@ -337,8 +419,16 @@ function sharedProperties(spec) {
         for (const member of allOfMembers(spec, node)) {
           if (member === node) continue;
           const names = open.get(member) || new Set();
-          for (const name of shared.keys()) if (member.properties?.[name]) names.add(name);
+          const flags = hiddenNames.get(member) || new Map([["readOnly", new Set()], ["writeOnly", new Set()]]);
+          for (const [name, schemas] of shared) {
+            if (!member.properties?.[name]) continue;
+            names.add(name);
+            for (const flag of ["readOnly", "writeOnly"]) {
+              if (schemas.some((schema) => marksHidden(spec, schema, flag))) flags.get(flag).add(name);
+            }
+          }
           open.set(member, names);
+          hiddenNames.set(member, flags);
         }
         // A part that is itself an allOf would merge the name again, without
         // the parts after it: mark it, so it leaves the name to this allOf.
@@ -359,6 +449,7 @@ function sharedProperties(spec) {
   };
   walk(spec);
   sharedCache.set(spec, open);
+  sharedHiddenCache.set(spec, hiddenNames);
   return open;
 }
 

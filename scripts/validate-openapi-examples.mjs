@@ -832,7 +832,8 @@ function listedAllowedValues(description, specDescription = "") {
   const matches = [...description.matchAll(/(?:(?:Allowed values|Possible values|Valid values|Accepted values)\s*:?|(?:^|[.!?]\s+)One of\s*:?|One of\s*:)\s*((?:`[^`]*`(?:,?\s*(?:or\s+|and\s+)?)?)+)/gi)]
     .filter((match) => !specDescription.includes(match[0].trim()));
   if (matches.length > 0) {
-    return [...matches[matches.length - 1][1].matchAll(/`([^`]*)`/g)].map((match) => match[1]);
+    // An empty string is written as "" (an empty code span shows as ``).
+    return [...matches[matches.length - 1][1].matchAll(/`([^`]*)`/g)].map((match) => (match[1] === '""' ? "" : match[1]));
   }
   // A hand-written plain list at the end of the cell: Allowed values: a, b.
   // Skipped when the spec's own description says "Allowed values", since
@@ -864,7 +865,9 @@ function constraintNoteProblems(spec, schema, description, label, ownerDescripti
     if (new RegExp(`${note}:`).test(specDescription)) {
       continue;
     }
-    let documented = listedNote(description, note);
+    // Markdown escapes (\* for *) and "" for the empty string are read as the value they show.
+    let documented = listedNote(description, note)?.replace(/\\([!-/:-@[-`{-~])/g, "$1");
+    if (documented === '""') documented = "";
     if (documented !== undefined && note === "Format" && !/^[A-Za-z0-9-]+$/.test(documented)) {
       documented = undefined; // a pattern such as `YYYY-MM-DD`, not a format name
     }
@@ -1039,6 +1042,10 @@ function authenticationErrors(spec, authText, requirements, subject, operationPa
   const saysNone = /no authentication/i.test(authText.replace(/[^.\n]*\bneeds? no authentication:[^\n]*/gi, ""));
   if (requiresAuth && saysNone) {
     errors.push(`Authentication says none is required, but the spec requires it for ${subject}`);
+  }
+  const optional = requiresAuth && requirements.some((requirement) => Object.keys(requirement || {}).length === 0);
+  if (optional && /authentication is required/i.test(authText)) {
+    errors.push(`Authentication says it is required, but the spec also lets ${subject} be called without credentials`);
   }
   if (!requiresAuth && !saysNone && /authentication is required|bearer|oauth|basic auth/i.test(authText) && !/defines no security scheme/i.test(authText)) {
     errors.push(`Authentication says it is required, but the spec defines no security for ${subject}`);
