@@ -141,17 +141,15 @@ const placeholderPatterns = [
   /\{feature-name\}/g,
   /GET\|POST\|PUT\|PATCH\|DELETE/g,
   /Replace with actual [^.\n]+/g,
+  // Anywhere, code included: a TODO in a sample is unfinished work in the doc.
+  /\bTODO\b/g,
+  /\bFIXME\b/g,
   /\blorem ipsum\b/gi
 ];
-
-// TODO and FIXME: an error in prose; in a code sample ("# TODO: handle
-// pagination in your client") a comment for the reader, so a warning.
-const todoPattern = /\b(?:TODO|FIXME)\b/;
 
 // Checked only in prose: in a code block, {{name}} is template syntax and
 // <insert> may be a real tag in an example.
 const prosePlaceholderPatterns = [
-  todoPattern,
   /<insert[^>]*>/i,
   /<your[-_ ][^>\n]{1,40}>/i,
   /\{\{[^}]*\}\}/,
@@ -371,10 +369,6 @@ async function main() {
       if (found) {
         errors.push(`${relativePath}: unresolved placeholder content detected (${label || found[0]})`);
       }
-    }
-    const todoInCode = !todoPattern.test(prose) && content.match(todoPattern);
-    if (todoInCode) {
-      warnings.push(`${relativePath}: a code sample contains ${todoInCode[0]}; check it is meant for the reader before publication`);
     }
 
     // Section structure. A short page may have none; it is worth a look, not a failure.

@@ -18,7 +18,6 @@ Two changes in approach. First, nothing passes unless it was checked: a schema t
 - **Fail closed:** an example under a schema that does not compile is reported ("could not be checked"), never passed. One spec loader (YAML core schema, the version kept as written, `$dynamicRef` bound) serves generate and validate.
 - **Operation and path servers:** the example URL uses an operation's own `servers`, and the checks require it, in endpoint docs and guides (Box uploads go to `upload.box.com`).
 - **Guides:** an endpoint written as code (`` `GET /folders/{id}` ``) must exist in the spec; `fetch(url, { method })` is checked by method; a folder of guides with no endpoint docs is checked and reported rather than skipped.
-- **TODO and FIXME** are errors in prose and warnings in code samples.
 - **MD014** (dollar signs before commands) is off in the `.markdownlint.json` that `init` writes, since the OpenAPI check reads `$ curl` prompts.
 - `--help` names the five checks.
 
