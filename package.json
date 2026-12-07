@@ -11,6 +11,7 @@
     "lint:markdown": "markdownlint \"**/*.md\" --ignore node_modules --ignore exports",
     "test": "vitest run --exclude tests/corpus.test.mjs",
     "test:corpus": "vitest run tests/corpus.test.mjs",
+    "test:real-world": "node scripts/real-world-gate.mjs",
     "test:all": "vitest run",
     "test:watch": "vitest",
     "test:coverage": "vitest run --coverage",

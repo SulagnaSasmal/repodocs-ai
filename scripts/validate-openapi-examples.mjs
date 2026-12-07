@@ -893,7 +893,8 @@ function requestBodyRowsWithOption(content) {
       if (cells.length < 3 || !cells[0] || cells[0] === "None") {
         continue;
       }
-      const label = (cells[3] || "").match(/^Option (\d+) of \d+/)?.[1] || "";
+      // Nested choices chain their labels: "Option 2 of 3 (A). Option 1 of 2 (B). ".
+      const label = (cells[3] || "").match(/^(?:Option \d+ of \d+(?: \([^)]*\))?\.\s*)+/)?.[0]?.trim() || "";
       rows.push({ cells, option: `${headingOption}/${label}` });
     }
   }
@@ -920,6 +921,16 @@ function parameterValueProblem(spec, parameter, value) {
     : value;
   if (typed === undefined) {
     return `uses '${value}', which is not a valid ${type}`;
+  }
+  // An array in a header, path or form field is written a,b,c (simple and
+  // form style); JSON there is sent as a literal string. A parameter given
+  // by content (a JSON media type) is the exception.
+  if (type === "array" && !parameter.content && ["header", "path"].includes(parameter.in)) {
+    if (/^\s*\[/.test(value)) return `is written as JSON (${value}); OpenAPI sends an array ${parameter.in === "header" ? "header" : "path parameter"} as comma-separated values`;
+    for (const item of value.split(",")) {
+      const problem = parameterValueProblem(spec, { ...parameter, schema: schema.items || {} }, item);
+      if (problem) return problem;
+    }
   }
   return type === "array" || type === "object" ? null : valueConstraintError(spec, typed, schema);
 }
@@ -1128,9 +1139,16 @@ function authenticationErrors(spec, authText, requirements, subject, operationPa
 // A path key may end in a #fragment to tell operations apart (Box writes
 // /files/{file_id}#get_shared_link); a fragment is never sent, so it is not
 // part of the route a request matches.
+// A query string in a path key (OpenAI: /responses/{id}?beta=true) is a
+// fixed query parameter the request sends, not part of the path.
 function routePattern(rawRoute) {
-  const route = String(rawRoute).replace(/#.*$/, "");
+  const route = String(rawRoute).replace(/[?#].*$/, "");
   return new RegExp(`^${route.replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(/\\\{[^}]+\\\}|\{[^}]+\}/g, "[^/]+")}$`);
+}
+
+function fixedQuery(rawRoute) {
+  const query = String(rawRoute).replace(/#.*$/, "").split("?")[1];
+  return new URLSearchParams(query || "");
 }
 
 // Warnings do not fail the run: things worth fixing before publishing that a
@@ -1464,12 +1482,12 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
       const nestedRequired = (schema, prefix, depth, ancestors = new Set()) => {
         const resolved = resolveSchema(spec, schema);
         // For an array the generator follows its items, so the items are what repeat.
-        const followed = resolved?.type === "array" ? resolved.items : schema;
+        const followed = primaryType(resolved) === "array" ? resolved.items : schema;
         const identity = typeof followed?.$ref === "string" ? followed.$ref : followed;
         if (!resolved || depth > 5 || ancestors.has(identity)) return [];
         ancestors = new Set(ancestors).add(identity);
-        const target = resolved.type === "array" ? resolveSchema(spec, resolved.items) : resolved;
-        const childPrefix = resolved.type === "array" ? `${prefix}[]` : prefix;
+        const target = primaryType(resolved) === "array" ? resolveSchema(spec, resolved.items) : resolved;
+        const childPrefix = primaryType(resolved) === "array" ? `${prefix}[]` : prefix;
         if (!target?.properties || target.oneOf || target.anyOf) return [];
         return Object.entries(target.properties).flatMap(([key, child]) => {
           const name = `${childPrefix}.${key}`;
@@ -1751,7 +1769,7 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
       } else {
         // Path parameter values against their schemas.
         const names = (match.route.match(/\{([^}]+)\}/g) || []).map((entry) => entry.slice(1, -1));
-        const capture = new RegExp(`^${match.route.replace(/#.*$/, "").replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(/\\\{[^}]+\\\}|\{[^}]+\}/g, "([^/]+)")}$`).exec(rawPath);
+        const capture = new RegExp(`^${match.route.replace(/[?#].*$/, "").replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(/\\\{[^}]+\\\}|\{[^}]+\}/g, "([^/]+)")}$`).exec(rawPath);
         names.forEach((name, position) => {
           const parameter = specParameters.find((candidate) => candidate.in === "path" && candidate.name === name);
           const value = capture?.[position + 1] === undefined ? undefined : decodeURIComponentSafe(capture[position + 1]);
@@ -1766,8 +1784,12 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
       .map((name) => resolveRef(spec, spec.components?.securitySchemes?.[name]) || {})
       .filter((scheme) => scheme.type === "apiKey" && scheme.in === "query").map((scheme) => scheme.name));
     const sentQueryNames = new Set();
+    const fixed = fixedQuery(match.route);
+    for (const [name, value] of fixed) {
+      if (exampleUrl.searchParams.get(name) !== value) add(`the request example leaves out ${name}=${value}, which the spec's path ${match.route} includes`);
+    }
     for (const [name, value] of exampleUrl.searchParams) {
-      if (apiKeyQueryNames.has(name)) {
+      if (apiKeyQueryNames.has(name) || (fixed.has(name) && fixed.get(name) === value)) {
         continue;
       }
       // Read the way OpenAPI serialises query parameters, as form fields are:
@@ -1777,7 +1799,7 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
       const queryProperties = Object.fromEntries(specParameters.filter((parameter) => parameter.in === "query").map((parameter) => [parameter.name, parameter.schema || {}]));
       const queryEncoding = Object.fromEntries(specParameters.filter((parameter) => parameter.in === "query").map((parameter) => [parameter.name, { style: parameter.style, explode: parameter.explode }]));
       const field = exact ? { base: name, schema: resolveSchema(spec, exact.schema) } : formFieldSchema(spec, queryProperties, queryEncoding, name);
-      if (exact && field.schema && (field.schema.type === "array") && (exact.explode ?? (exact.style || "form") === "form") && (exact.style || "form") === "form") {
+      if (exact && field.schema && (primaryType(field.schema) === "array") && (exact.explode ?? (exact.style || "form") === "form") && (exact.style || "form") === "form") {
         field.schema = resolveSchema(spec, field.schema.items) || {};
       }
       const defined = specParameters.find((parameter) => parameter.in === "query" && parameter.name === field.base);
@@ -1794,20 +1816,22 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
       if (/^\{[^}]+\}$|^<[^>]+>$/.test(value) || !schema) {
         continue; // a visible placeholder, or a key with no schema of its own
       }
-      const itemSchema = schema.type === "array" ? resolveSchema(spec, schema.items) || {} : schema;
-      const values = schema.type === "array" ? value.split(",") : [value];
+      const itemSchema = primaryType(schema) === "array" ? resolveSchema(spec, schema.items) || {} : schema;
+      const values = primaryType(schema) === "array" ? value.split(",") : [value];
       for (const single of values) {
         const allowedValues = itemSchema.enum;
         if (Array.isArray(allowedValues) && !allowedValues.map(String).includes(single)) {
           add(`query parameter '${name}' uses '${single}', which is not one of its allowed values (${allowedValues.join(", ")})`);
           continue;
         }
-        const typed = itemSchema.type === "integer" ? (/^-?\d+$/.test(single) ? Number(single) : undefined)
-          : itemSchema.type === "number" ? (/^-?\d+(\.\d+)?$/.test(single) ? Number(single) : undefined)
-          : itemSchema.type === "boolean" ? (/^(true|false)$/.test(single) ? single === "true" : undefined)
+        // type may be a list (["integer", "null"] in OpenAPI 3.1).
+        const itemType = primaryType(itemSchema);
+        const typed = itemType === "integer" ? (/^-?\d+$/.test(single) ? Number(single) : undefined)
+          : itemType === "number" ? (/^-?\d+(\.\d+)?$/.test(single) ? Number(single) : undefined)
+          : itemType === "boolean" ? (/^(true|false)$/.test(single) ? single === "true" : undefined)
           : single;
         if (typed === undefined) {
-          add(`query parameter '${name}' uses '${single}', which is not a valid ${itemSchema.type}`);
+          add(`query parameter '${name}' uses '${single}', which is not a valid ${itemType}`);
           continue;
         }
         const constraint = valueConstraintError(spec, typed, itemSchema);
@@ -2013,9 +2037,9 @@ function guideRequestErrors(spec, specName, pathItem, operation, subject, comman
       }
       if (deep) continue;
       const schema = resolveSchema(spec, parameter.schema) || {};
-      const values = schema.type === "array" ? value.split(",") : [value];
+      const values = primaryType(schema) === "array" ? value.split(",") : [value];
       for (const single of values) {
-        const problem = parameterValueProblem(spec, { schema: schema.type === "array" ? schema.items : parameter.schema }, single);
+        const problem = parameterValueProblem(spec, { schema: primaryType(schema) === "array" ? schema.items : parameter.schema }, single);
         if (problem) errors.push(`query parameter '${name}' ${problem}`);
       }
     }

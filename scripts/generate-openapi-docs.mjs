@@ -12,7 +12,8 @@ const __dirname = path.dirname(__filename);
 const repoRoot = path.resolve(__dirname, "..");
 
 function normalizeText(value, fallback = "") {
-  if (typeof value !== "string") {
+  // An empty or blank string (Twilio: summary: "") says nothing either.
+  if (typeof value !== "string" || value.trim() === "") {
     return fallback;
   }
 
@@ -490,7 +491,7 @@ function buildConstraintNotes(spec, schema, ownerDescription = "") {
   if (Array.isArray(resolved.enum) && resolved.enum.length > 0) {
     notes.push(`Allowed values: ${resolved.enum.map((value) => enumSpan(value)).join(", ")}`);
   }
-  const itemSchema = resolved.type === "array" ? resolveSchema(spec, resolved.items) : null;
+  const itemSchema = primaryType(resolved) === "array" ? resolveSchema(spec, resolved.items) : null;
   if (Array.isArray(itemSchema?.enum) && itemSchema.enum.length > 0) {
     notes.push(`Allowed values for each item: ${itemSchema.enum.map((value) => enumSpan(value)).join(", ")}`);
   }
@@ -832,7 +833,7 @@ function buildParameterRows(spec, parameters) {
 // its own row with its type, allowed values and default.
 function isDeepObject(spec, parameter) {
   const schema = resolveSchema(spec, parameter.schema) || {};
-  return parameter.in === "query" && parameter.style === "deepObject" && (schema.type === "object" || schema.properties);
+  return parameter.in === "query" && parameter.style === "deepObject" && (primaryType(schema) === "object" || schema.properties);
 }
 
 function deepObjectRows(spec, parameter) {
@@ -875,6 +876,17 @@ function buildSplitParameterSections(spec, parameters) {
     : `| Name | Type | Required | Description |\n| --- | --- | --- | --- |\n${buildParameterRows(spec, cookieParams)}`;
 
   return { pathSection, querySection, headerSection, headerParams, cookieSection, cookieParams };
+}
+
+// A header value as OpenAPI's simple style writes it: an array as a,b,c and
+// an object as k,v (or k=v when exploded). A parameter described by content
+// (a JSON media type) is sent as JSON.
+function simpleStyleValue(parameter, value) {
+  if (value === null || typeof value !== "object") return String(value);
+  if (parameter?.content) return JSON.stringify(value);
+  const text = (item) => (item !== null && typeof item === "object" ? JSON.stringify(item) : String(item));
+  if (Array.isArray(value)) return value.map(text).join(",");
+  return Object.entries(value).map(([key, item]) => (parameter?.explode ? `${key}=${text(item)}` : `${key},${text(item)}`)).join(",");
 }
 
 function refName(schema) {
@@ -927,7 +939,9 @@ function bodyFieldRows(spec, schema, requestBodyIsRequired, prefix = "", depth =
       choices.forEach((choice, index) => {
         const resolvedChoice = resolveSchema(spec, choice);
         const name = normalizeText(resolvedChoice?.title) || refName(choice);
-        const label = `Option ${index + 1} of ${choices.length}${name ? ` (${name})` : ""}. `;
+        // Inside another option, the label keeps the outer one, so rows of
+        // the same name under different outer options stay apart.
+        const label = `${optionLabel}Option ${index + 1} of ${choices.length}${name ? ` (${name})` : ""}. `;
         rows.push(...bodyFieldRows(spec, choice, false, fullName, depth + 1, label, nextAncestors, seen));
       });
     } else if (primaryType(child) === "array") {
@@ -1325,7 +1339,7 @@ function queryPairs(spec, parameter, value) {
       ? [`${encode(parameter.name)}=${items.map(encode).join(",")}`]
       : items.map((entry) => `${encode(parameter.name)}=${encode(entry)}`);
   }
-  if (schema.type === "object" || schema.properties) {
+  if (primaryType(schema) === "object" || schema.properties) {
     return []; // an object parameter with no usable example
   }
   return [`${encode(parameter.name)}=${encode(value)}`];
@@ -1357,7 +1371,8 @@ function buildExampleUrl(spec, route, operation, pathItem) {
     queryParams.push(`${encodeURIComponent(name)}=<api-key>`);
   }
 
-  return safeUrl(`${baseUrl}${examplePath}${queryParams.length > 0 ? `?${queryParams.join("&")}` : ""}`);
+  // A path key with its own query string (OpenAI: ?beta=true) is joined with &.
+  return safeUrl(`${baseUrl}${examplePath}${queryParams.length > 0 ? `${examplePath.includes("?") ? "&" : "?"}${queryParams.join("&")}` : ""}`);
 }
 
 // The URL goes inside double quotes in a shell command. Characters the shell
@@ -1576,7 +1591,7 @@ function buildEndpointDocument(spec, serviceName, owner, apiVersion, route, meth
     .map((parameter) => {
       const example = buildParameterExampleValue(spec, operation, parameter);
       const name = headerName(parameter.name);
-      const value = isPlaceholderValue(spec, parameter, example) ? `<${name}>` : typeof example === "object" ? JSON.stringify(example) : String(example);
+      const value = isPlaceholderValue(spec, parameter, example) ? `<${name}>` : simpleStyleValue(parameter, example);
       return `-H "${name}: ${shellText(value)}"`;
     });
   const requestBodyExample = buildRequestBodyExample(spec, operation);
