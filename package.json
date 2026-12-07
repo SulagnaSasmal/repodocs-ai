@@ -1,6 +1,6 @@
 {
   "name": "repodocs-ai",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "description": "AI-prompt-powered docs-as-code documentation system for SaaS API teams",
   "type": "module",
   "engines": {
