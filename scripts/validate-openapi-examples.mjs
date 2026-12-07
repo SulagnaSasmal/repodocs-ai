@@ -3,10 +3,11 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as yaml from "js-yaml";
 import { assertPathsExist, displayPath, exitWithTargetError, parseTargets } from "./lib/cli-targets.mjs";
-import { constraintProblem, expandShapes as expandSharedShapes, jsonType as sharedJsonType, resolveSchema as resolveSharedSchema, valueProblems } from "./lib/schema-values.mjs";
+import { constraintProblem, expandShapes as expandSharedShapes, jsonType as sharedJsonType, primaryType, resolveSchema as resolveSharedSchema, valueProblems } from "./lib/schema-values.mjs";
 import { parse as parseShell } from "shell-quote";
 import { countSections, fencedCode, inlineCode, inlineCodeSpans, proseOnly, sectionRange, sectionText as markdownSection, tables as markdownTables, withoutFencedCode } from "./lib/markdown-doc.mjs";
 import { readText } from "./lib/text-file.mjs";
+import { parseSpecText } from "./lib/spec-loader.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -68,7 +69,7 @@ async function loadSpecs(specTargets) {
 
   for (const filePath of files) {
     const raw = await readText(filePath);
-    const spec = path.extname(filePath).toLowerCase() === ".json" ? JSON.parse(raw) : yaml.load(raw, { schema: yaml.CORE_SCHEMA });
+    const spec = parseSpecText(raw, filePath);
 
     if (spec?.openapi && spec?.paths) {
       specs.push({ filePath, spec });
@@ -869,7 +870,7 @@ function basicType(spec, schema) {
     return null;
   }
   if (resolved.type) {
-    return resolved.type;
+    return primaryType(resolved);
   }
   if (resolved.properties) {
     return "object";
@@ -1123,7 +1124,10 @@ function checkEndpointDoc(content, relativePath, match, operationRef, requestJso
       }
     }
     if (requestJson && typeof requestJson === "object" && !Array.isArray(requestJson) && requestJson.__parseError !== true && !requestJson.__fromFile) {
-      const missingByShape = requestShapes.map((shape) => (shape.required || []).filter((key) => !(key in requestJson)));
+      // A required readOnly field is required in responses only (OpenAPI 3.0
+      // and 3.1 both say so), so a request leaves it out.
+      const readOnlyIn = (shape, key) => Boolean(resolveSchema(spec, shape.properties?.[key])?.readOnly);
+      const missingByShape = requestShapes.map((shape) => (shape.required || []).filter((key) => !(key in requestJson) && !readOnlyIn(shape, key)));
       if (!missingByShape.some((missing) => missing.length === 0)) {
         const fewest = missingByShape.reduce((best, missing) => (missing.length < best.length ? missing : best));
         for (const key of fewest) {

@@ -591,3 +591,12 @@ export function conformValue(spec, value, schema, mode = "any", depth = 0, path 
   }
   return { value: current, changes };
 }
+
+// The type a table documents for a schema: OpenAPI 3.1 type arrays
+// ([string, "null"]) give their non-null type, with nullability as a separate
+// note. The generator and the validator both use this, so they agree.
+export function primaryType(resolved) {
+  const types = [].concat(resolved?.type || []);
+  if (types.length <= 1) return types[0];
+  return types.find((candidate) => candidate !== "null") || "null";
+}

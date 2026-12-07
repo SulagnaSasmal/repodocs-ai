@@ -2,9 +2,10 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as yaml from "js-yaml";
-import { conformValue, exampleFor, includeProperty as includeForMode, resolveSchema as resolveSharedSchema, valueProblems } from "./lib/schema-values.mjs";
+import { conformValue, exampleFor, includeProperty as includeForMode, primaryType, resolveSchema as resolveSharedSchema, valueProblems } from "./lib/schema-values.mjs";
 import { splitByFences } from "./lib/markdown-blocks.mjs";
 import { defaultLintConfig, fixMarkdown, lintConfigFor } from "./lib/markdown-lint.mjs";
+import { parseSpecText } from "./lib/spec-loader.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -394,24 +395,28 @@ function typeCell(spec, schema) {
   return label.includes("<") && !label.includes("|") ? codeSpan(label) : label;
 }
 
-function schemaTypeLabel(spec, schema) {
+// depth stops recursive schemas (an "any JSON value" anyOf whose array
+// option holds itself): past it, the label is the generic one.
+function schemaTypeLabel(spec, schema, depth = 0) {
   const resolved = resolveSchema(spec, schema);
   if (!resolved) {
     return "string";
   }
+  if (depth > 4) {
+    return primaryType(resolved) || (resolved.oneOf || resolved.anyOf ? "any" : resolved.properties ? "object" : "any");
+  }
 
   // OpenAPI 3.1 type arrays: the non-null type; "Nullable" is a separate note.
-  const types = [].concat(resolved.type || []);
-  const type = types.length > 1 ? (types.find((candidate) => candidate !== "null") || "null") : types[0];
+  const type = primaryType(resolved);
 
   if (type === "array") {
-    return `array<${schemaTypeLabel(spec, resolved.items)}>`;
+    return `array<${schemaTypeLabel(spec, resolved.items, depth + 1)}>`;
   }
 
   const choices = resolved.oneOf || resolved.anyOf;
   if (!resolved.type && Array.isArray(choices) && choices.length > 0) {
     // oneOf: exactly one shape matches; anyOf: one or more may.
-    return `${resolved.oneOf ? "one of" : "any of"}: ${[...new Set(choices.map((choice) => schemaTypeLabel(spec, choice)))].join(" \\| ")}`;
+    return `${resolved.oneOf ? "one of" : "any of"}: ${[...new Set(choices.map((choice) => schemaTypeLabel(spec, choice, depth + 1)))].join(" \\| ")}`;
   }
 
   // A schema with no type and no structure accepts any value.
@@ -1589,7 +1594,7 @@ async function parseSpec(inputPath) {
   try {
     // CORE_SCHEMA keeps values like 2018-01-01 10:00:00 as written instead of
     // turning them into local-time Date objects.
-    spec = inputPath.endsWith(".json") ? JSON.parse(raw) : yaml.load(raw, { schema: yaml.CORE_SCHEMA });
+    spec = parseSpecText(raw, inputPath);
   } catch (error) {
     throw new Error(`Could not read ${inputPath}: ${String(error.message).split("\n")[0]}`);
   }
@@ -1672,10 +1677,14 @@ async function main() {
 
   await refuseSymlink(outputDirectory);
   await refuseSymlink(endpointsDirectory);
-  await ensureDirectory(endpointsDirectory);
 
+  // Every doc is built before any is written: if one operation cannot be
+  // documented, nothing is written, so a failed run never leaves a partial
+  // set of docs behind.
+  const outputs = [];
+  const failures = [];
   const apiOverview = buildApiOverview(spec, serviceName, owner);
-  await writeOutput(path.join(outputDirectory, "api-overview.md"), escapeUntrustedHtml(apiOverview));
+  outputs.push([path.join(outputDirectory, "api-overview.md"), escapeUntrustedHtml(apiOverview)]);
   // Two routes can make the same file name (/a-b and /a/b both become
   // a-b); the second gets a number instead of overwriting the first.
   const usedSlugs = new Map();
@@ -1687,16 +1696,14 @@ async function main() {
         continue;
       }
 
-      const { endpointSlug, content } = buildEndpointDocument(
-        spec,
-        serviceName,
-        owner,
-        apiVersion,
-        route,
-        method,
-        pathItem[method],
-        pathItem
-      );
+      let built;
+      try {
+        built = buildEndpointDocument(spec, serviceName, owner, apiVersion, route, method, pathItem[method], pathItem);
+      } catch (error) {
+        failures.push(`${method.toUpperCase()} ${route}: ${error instanceof RangeError ? "a schema refers to itself too deeply to follow" : String(error?.message || error).split("\n")[0]}`);
+        continue;
+      }
+      const { endpointSlug, content } = built;
 
       let fileSlug = endpointSlug;
       for (let suffix = 2; usedSlugs.has(fileSlug); suffix += 1) {
@@ -1706,8 +1713,20 @@ async function main() {
         console.warn(`${method.toUpperCase()} ${route} would share the file name ${endpointSlug}.md with ${usedSlugs.get(endpointSlug)}; writing it as ${fileSlug}.md`);
       }
       usedSlugs.set(fileSlug, `${method.toUpperCase()} ${route}`);
-      await writeOutput(path.join(endpointsDirectory, `${fileSlug}.md`), escapeUntrustedHtml(content));
+      outputs.push([path.join(endpointsDirectory, `${fileSlug}.md`), escapeUntrustedHtml(content)]);
     }
+  }
+
+  if (failures.length > 0) {
+    throw new Error(`Could not document ${failures.length} operation(s), so no docs were written:\n${failures.map((failure) => `- ${failure}`).join("\n")}`);
+  }
+  const webhooks = Object.keys(spec.webhooks || {});
+  if (webhooks.length > 0) {
+    console.warn(`${path.basename(inputPath)} defines ${webhooks.length} webhook(s) (${webhooks.slice(0, 5).join(", ")}${webhooks.length > 5 ? ", ..." : ""}); generate documents paths only, so they have no docs.`);
+  }
+  await ensureDirectory(endpointsDirectory);
+  for (const [filePath, content] of outputs) {
+    await writeOutput(filePath, content);
   }
 
   const shownOutput = path.relative(baseDirectory, outputDirectory);
@@ -1716,7 +1735,7 @@ async function main() {
 
 main().catch((error) => {
   // A plain message for problems the user can fix; a stack only for bugs.
-  const expected = /^(Could not read|.* is a symbolic link)/.test(String(error?.message || ""));
+  const expected = /^(Could not read|Could not document|.* is a symbolic link)/.test(String(error?.message || ""));
   console.error(expected ? error.message : error);
   process.exit(1);
 });

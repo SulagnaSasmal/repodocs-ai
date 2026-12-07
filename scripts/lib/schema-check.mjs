@@ -98,6 +98,9 @@ function declaredNames(node, spec, visited = new Set()) {
   return { names, open };
 }
 
+// Marks the "or null" option written in for a nullable schema with no type.
+const NULL_OPTION = "x-repodocs-null-option";
+
 // Whether the options of a node's oneOf/anyOf are parts of a larger object
 // (they sit beside properties or an allOf) rather than whole alternatives.
 const optionsArePartial = (node, isPart) => isPart || Boolean(node.allOf) || Boolean(node.properties && Object.keys(node.properties).length > 0);
@@ -130,13 +133,25 @@ function forContext(node, context, id, seen = new Map(), partOfAllOf = false, sp
       // Annotations and ids: not needed to check values, and some hold "id" keys Ajv would misread.
     } else if (name === "allOf") {
       copy.allOf = forContext(value, context, id, seen, true, spec, inlining);
+      // A property two parts both declare (Box: options in both parts of a
+      // template field) is checked once, here, against the parts merged; the
+      // parts themselves leave it open (see sharedProperties).
+      const shared = sharedPropertiesOf(spec, node);
+      if (shared.size > 0) {
+        copy.properties = copy.properties || {};
+        for (const [property, schemas] of shared) {
+          copy.properties[property] = forContext(mergeSchemas(spec, schemas), context, id, new Map(), false, spec, inlining);
+        }
+      }
     } else if ((name === "oneOf" || name === "anyOf") && Array.isArray(value)) {
       copy[name] = forContext(value, context, id, seen, optionsArePartial(node, partOfAllOf), spec, inlining);
     } else if (name === "properties" && value && typeof value === "object") {
       // Property names are data, not keywords: copy each property's schema.
       copy.properties = {};
+      const openHere = sharedProperties(spec).get(node);
       for (const [property, schema] of Object.entries(value)) {
-        copy.properties[property] = forContext(schema, context, id, seen, false, spec, inlining);
+        if (copy.properties[property]) continue; // already merged from the parts
+        copy.properties[property] = openHere?.has(property) ? {} : forContext(schema, context, id, seen, false, spec, inlining);
       }
     } else {
       copy[name] = forContext(value, context, id, seen, false, spec, inlining);
@@ -147,6 +162,18 @@ function forContext(node, context, id, seen = new Map(), partOfAllOf = false, sp
   // APIs (GitHub's, among others) return null there, so null is allowed.
   if (node.nullable === true && Array.isArray(copy.enum) && !copy.enum.includes(null)) {
     copy.enum = [...copy.enum, null];
+  }
+  // OpenAPI 3.0 nullable is written into plain JSON Schema here: a type
+  // gains "null". Without a type (allOf: [$ref] with nullable: true, a
+  // common 3.0 idiom), Ajv's own nullable keyword refuses to compile, so the
+  // schema becomes "this, or null"; the null option is marked so a non-null
+  // value is never reported against it.
+  delete copy.nullable;
+  let nullableWrap = false;
+  if (node.nullable === true) {
+    if (typeof copy.type === "string") copy.type = [copy.type, "null"];
+    else if (Array.isArray(copy.type)) copy.type = [...new Set([...copy.type, "null"])];
+    else nullableWrap = true;
   }
   const declaresProperties = node.properties && typeof node.properties === "object" && Object.keys(node.properties).length > 0;
   const composed = Boolean(node.allOf) || (declaresProperties && Boolean(node.oneOf || node.anyOf));
@@ -174,7 +201,15 @@ function forContext(node, context, id, seen = new Map(), partOfAllOf = false, sp
   // readOnly properties leave requests, writeOnly ones leave responses.
   const hidden = context === "request" ? "readOnly" : context === "response" ? "writeOnly" : null;
   if (hidden && node.properties && typeof node.properties === "object") {
-    const removed = Object.entries(node.properties).filter(([, schema]) => schema && schema[hidden] === true).map(([name]) => name);
+    // A property is hidden if it says so itself, through a $ref, or in an
+    // allOf part ({ allOf: [{ $ref: Id }], readOnly: true }).
+    const isHidden = (schema, depth = 0) => {
+      if (!schema || typeof schema !== "object" || depth > 4) return false;
+      if (schema[hidden] === true) return true;
+      if (typeof schema.$ref === "string" && schema.$ref.startsWith("#/") && isHidden(resolveLocal(spec, schema.$ref), depth + 1)) return true;
+      return Array.isArray(schema.allOf) && schema.allOf.some((part) => isHidden(part, depth + 1));
+    };
+    const removed = Object.entries(node.properties).filter(([, schema]) => isHidden(schema)).map(([name]) => name);
     if (removed.length > 0) {
       for (const name of removed) {
         copy.properties[name] = { not: {}, [FORBIDDEN]: hidden };
@@ -184,7 +219,103 @@ function forContext(node, context, id, seen = new Map(), partOfAllOf = false, sp
       }
     }
   }
+  if (nullableWrap) {
+    return { anyOf: [copy, { type: "null", [NULL_OPTION]: true }] };
+  }
   return copy;
+}
+
+// The members of an allOf, flattened through $refs and nested allOfs, with
+// the node's own properties as one more member.
+function allOfMembers(spec, node, depth = 0) {
+  const members = [];
+  if (node.properties) members.push(node);
+  for (const part of Array.isArray(node.allOf) ? node.allOf : []) {
+    const target = typeof part?.$ref === "string" ? resolveLocal(spec, part.$ref) : part;
+    if (!target || typeof target !== "object") continue;
+    if (target.properties) members.push(target);
+    if (Array.isArray(target.allOf) && depth < 6) members.push(...allOfMembers(spec, { allOf: target.allOf }, depth + 1));
+  }
+  return members;
+}
+
+// Properties declared by two or more members of a node's allOf, with each
+// member's schema for them: Map(name -> [schema, ...]).
+function sharedPropertiesOf(spec, node) {
+  const byName = new Map();
+  for (const member of allOfMembers(spec, node)) {
+    for (const [name, schema] of Object.entries(member.properties || {})) {
+      if (!byName.has(name)) byName.set(name, []);
+      byName.get(name).push(schema);
+    }
+  }
+  return new Map([...byName].filter(([, schemas]) => schemas.length > 1));
+}
+
+// For every allOf member in the spec, the property names it shares with
+// another member: those stay open inside the member, since the allOf checks
+// them merged. WeakMap(member -> Set(names)), per spec.
+const sharedCache = new WeakMap();
+function sharedProperties(spec) {
+  if (!spec || typeof spec !== "object") return new WeakMap();
+  if (sharedCache.has(spec)) return sharedCache.get(spec);
+  const open = new WeakMap();
+  const visited = new Set();
+  const walk = (node) => {
+    if (!node || typeof node !== "object" || visited.has(node)) return;
+    visited.add(node);
+    if (Array.isArray(node.allOf)) {
+      const shared = sharedPropertiesOf(spec, node);
+      if (shared.size > 0) {
+        for (const member of allOfMembers(spec, node)) {
+          if (member === node) continue;
+          const names = open.get(member) || new Set();
+          for (const name of shared.keys()) if (member.properties?.[name]) names.add(name);
+          open.set(member, names);
+        }
+      }
+    }
+    for (const child of Object.values(node)) walk(child);
+  };
+  walk(spec);
+  sharedCache.set(spec, open);
+  return open;
+}
+
+// Several schemas for one property merged into one: properties merged by
+// name (recursively), array items merged, required lists joined, allOf parts
+// kept; for any other keyword the first schema's value is used.
+function mergeSchemas(spec, schemas, depth = 0) {
+  const resolved = schemas.map((schema) => (typeof schema?.$ref === "string" ? resolveLocal(spec, schema.$ref) : schema)).filter((schema) => schema && typeof schema === "object");
+  if (resolved.length <= 1 || depth > 6) return resolved[0] || {};
+  const merged = {};
+  const properties = new Map();
+  const items = [];
+  const required = new Set();
+  const allOf = [];
+  for (const schema of resolved) {
+    for (const [key, value] of Object.entries(schema)) {
+      if (key === "properties" && value && typeof value === "object") {
+        for (const [name, child] of Object.entries(value)) {
+          if (!properties.has(name)) properties.set(name, []);
+          properties.get(name).push(child);
+        }
+      } else if (key === "items" && value) {
+        items.push(value);
+      } else if (key === "required" && Array.isArray(value)) {
+        value.forEach((name) => required.add(name));
+      } else if (key === "allOf" && Array.isArray(value)) {
+        allOf.push(...value);
+      } else if (!(key in merged)) {
+        merged[key] = value;
+      }
+    }
+  }
+  if (properties.size > 0) merged.properties = Object.fromEntries([...properties].map(([name, list]) => [name, list.length > 1 ? mergeSchemas(spec, list, depth + 1) : list[0]]));
+  if (items.length > 0) merged.items = items.length > 1 ? mergeSchemas(spec, items, depth + 1) : items[0];
+  if (required.size > 0) merged.required = [...required];
+  if (allOf.length > 0) merged.allOf = allOf;
+  return merged;
 }
 
 // Components used anywhere as a part (an allOf member, or an option of a
@@ -269,18 +400,50 @@ function validatorFor(spec, schema, kind) {
     return cache.get(schema);
   }
   let validate = null;
-  let prepared = forContext(schema, context, state.ids[context], new Map(), false, spec);
-  for (let attempt = 0; attempt < 2 && !validate; attempt += 1) {
+  let failure = null;
+  const prepared = withoutBrokenPatterns(forContext(schema, context, state.ids[context], new Map(), false, spec));
+  try {
+    validate = state.ajv.compile(prepared);
+  } catch (error) {
+    // Never a silent pass: a schema that cannot be compiled is reported, so
+    // the doc says it was not checked instead of looking checked.
+    failure = String(error?.message || error).split("\n")[0].slice(0, 200);
+  }
+  const result = validate || { failure };
+  if (schema && typeof schema === "object") {
+    cache.set(schema, result);
+  }
+  return result;
+}
+
+// A pattern the spec writes in a regex dialect JavaScript cannot read (PCRE
+// lookbehind variants, possessive quantifiers) is dropped on its own; every
+// other rule in the schema is still checked.
+function withoutBrokenPatterns(node, seen = new WeakSet()) {
+  if (!node || typeof node !== "object" || seen.has(node)) return node;
+  seen.add(node);
+  if (typeof node.pattern === "string") {
     try {
-      validate = state.ajv.compile(prepared);
+      new RegExp(node.pattern, "u");
     } catch {
-      prepared = JSON.parse(JSON.stringify(prepared, (key, value) => (key === "pattern" || key === "patternProperties" ? undefined : value)));
+      try {
+        new RegExp(node.pattern);
+      } catch {
+        delete node.pattern;
+      }
     }
   }
-  if (schema && typeof schema === "object") {
-    cache.set(schema, validate);
+  if (node.patternProperties && typeof node.patternProperties === "object") {
+    for (const key of Object.keys(node.patternProperties)) {
+      try {
+        new RegExp(key, "u");
+      } catch {
+        delete node.patternProperties[key];
+      }
+    }
   }
-  return validate;
+  for (const value of Object.values(node)) withoutBrokenPatterns(value, seen);
+  return node;
 }
 
 // "/payees/0/address/line1" -> "payees[].address.line1"
@@ -412,7 +575,9 @@ function bestOptionErrors(errors, reportable = () => true, ajv = null) {
   for (const failure of choiceFailures) {
     const options = Array.isArray(failure.schema) ? failure.schema : null;
     if (!ajv || !options) continue;
-    const perOption = options.map((option) => optionErrors(ajv, option, failure.data, failure.instancePath, reportable));
+    // The written-in "or null" option says nothing useful about a non-null value.
+    const considered = options.filter((option) => !(option?.[NULL_OPTION] && failure.data !== null));
+    const perOption = considered.map((option) => optionErrors(ajv, option, failure.data, failure.instancePath, reportable));
     const produced = new Set(perOption.flat().map(signature));
     // Errors an option produced, under any path.
     const withinChoice = (error) => produced.has(signature(error)) && (error.instancePath === failure.instancePath || error.instancePath.startsWith(`${failure.instancePath}/`));
@@ -441,7 +606,11 @@ export function schemaProblems(spec, value, schema, kind, prefix = "") {
     return [];
   }
   const validate = validatorFor(spec, schema, kind);
-  if (!validate || validate(value)) {
+  if (typeof validate !== "function") {
+    const what = kind === "value" ? "the value" : `the ${kind} example`;
+    return [`${what} could not be checked: the spec's schema for it does not compile (${validate?.failure || "unknown error"})`];
+  }
+  if (validate(value)) {
     return [];
   }
   const messages = [];
