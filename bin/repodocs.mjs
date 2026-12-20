@@ -17,7 +17,7 @@ const { version } = JSON.parse(fs.readFileSync(path.join(packageRoot, "package.j
 const commands = {
   init: { script: "bootstrap-docs-repo.mjs", summary: "Set up a new docs repository: templates, prompts, schema, checklists and a CI workflow" },
   generate: { script: "generate-openapi-docs.mjs", summary: "Draft endpoint docs from an OpenAPI 3.x spec" },
-  validate: { script: "validate-docs.mjs", summary: "Run the frontmatter, structure, OpenAPI and version checks on your docs" }
+  validate: { script: "validate-docs.mjs", summary: "Run the five checks on your docs: frontmatter, structure and quality, OpenAPI examples, API versions and Markdown style" }
 };
 
 function printHelp() {

@@ -48,19 +48,109 @@ function resolveUncached(spec, schema, depth = 0) {
   delete merged.allOf;
   for (const part of resolved.allOf) {
     const candidate = resolveSchema(spec, part, depth + 1) || {};
-    Object.assign(merged.properties, candidate.properties || {});
+    for (const [name, propertySchema] of Object.entries(candidate.properties || {})) {
+      // Both parts constrain a property both define: a later part's keywords
+      // apply on top of an earlier part's (Cloudflare narrows id to
+      // { type: string } after a part that gives its pattern and example).
+      merged.properties[name] = name in merged.properties ? layered(spec, merged.properties[name], propertySchema, depth) : propertySchema;
+    }
     merged.required.push(...(candidate.required || []));
-    for (const key of ["type", "description", "format", "enum", "pattern", "minLength", "maxLength", "minimum", "maximum", "items", "nullable", "readOnly", "writeOnly", "additionalProperties", "oneOf", "anyOf"]) {
+    // Both parts list values: only those in both are allowed (Cloudflare:
+    // type is every app type, then narrowed to end_user).
+    if (Array.isArray(merged.enum) && Array.isArray(candidate.enum)) {
+      const both = merged.enum.filter((value) => candidate.enum.some((other) => JSON.stringify(other) === JSON.stringify(value)));
+      merged.enum = both.length > 0 ? both : candidate.enum;
+    }
+    for (const key of ["type", "description", "format", "enum", "const", "pattern", "minLength", "maxLength", "minimum", "maximum", "items", "nullable", "readOnly", "writeOnly", "additionalProperties", "oneOf", "anyOf"]) {
       if (merged[key] === undefined && candidate[key] !== undefined) {
         merged[key] = candidate[key];
       }
     }
   }
   merged.required = [...new Set(merged.required)];
+  // A type that contradicts every allOf part's type (Cloudflare: errors is
+  // { type: object, allOf: [an array schema] }): the parts win, as in the
+  // validator (schema-check.mjs).
+  if (resolved.type !== undefined) {
+    const own = [].concat(resolved.type);
+    const partTypes = resolved.allOf.map((part) => resolveSchema(spec, part, depth + 1)).filter((part) => part?.type !== undefined);
+    const fromParts = partTypes.length > 0 ? [].concat(partTypes[partTypes.length - 1].type) : [];
+    if (fromParts.length > 0 && !own.some((type) => fromParts.includes(type) || (type === "integer" && fromParts.includes("number")) || (type === "number" && fromParts.includes("integer")))) {
+      merged.type = partTypes[partTypes.length - 1].type;
+      if (partTypes[partTypes.length - 1].items) merged.items = partTypes[partTypes.length - 1].items;
+    }
+  }
   if (!merged.type && Object.keys(merged.properties).length > 0) {
     merged.type = "object";
   }
   return merged;
+}
+
+// One property's schema from two allOf parts: the later part's keywords on
+// top of the earlier part's, as the validator merges them (schema-check.mjs).
+function layered(spec, earlier, later, depth = 0) {
+  const under = resolveSchema(spec, earlier, depth + 1);
+  const over = resolveSchema(spec, later, depth + 1);
+  if (!under || !over || under === over) return over || under || later;
+  // A later part that lists the values itself, or gives a type the earlier
+  // part rules out, replaces it (Cloudflare: result is { enum: [null] } in a
+  // failure envelope, after an object in the success one).
+  if (over.enum !== undefined || over.const !== undefined) return over;
+  // An enum's values decide its types ({ type: object, enum: [null] } is null).
+  const underTypes = Array.isArray(under.enum) ? [...new Set(under.enum.map((value) => jsonType(value)))] : [].concat(under.type || []);
+  const overTypes = [].concat(over.type || []);
+  const compatible = (type) => underTypes.includes(type) || (type === "integer" && underTypes.includes("number")) || (type === "number" && underTypes.includes("integer"));
+  if (underTypes.length > 0 && overTypes.length > 0 && !overTypes.some(compatible)) return over;
+  const result = { ...under, ...over };
+  // A choice in the later part keeps only the options the earlier part's type
+  // allows (Cloudflare: result is an array, then "object or array").
+  if (underTypes.length > 0 && overTypes.length === 0) {
+    for (const key of ["oneOf", "anyOf"]) {
+      if (!Array.isArray(over[key])) continue;
+      const fits = over[key].filter((option) => {
+        const types = [].concat(resolveSchema(spec, option, depth + 1)?.type || []);
+        return types.length === 0 || types.some(compatible);
+      });
+      // The earlier part's own constraints still hold for each option (a
+      // date-time format, then "a string or a date-time string").
+      const kept = Object.fromEntries(["format", "pattern", "enum", "const", "minLength", "maxLength", "minimum", "maximum"].filter((name) => under[name] !== undefined).map((name) => [name, under[name]]));
+      const narrowed = (option) => {
+        const own = resolveSchema(spec, option, depth + 1) || {};
+        const combined = { ...kept, ...own };
+        if (Array.isArray(kept.enum) && Array.isArray(own.enum)) {
+          const both = own.enum.filter((value) => kept.enum.some((other) => JSON.stringify(other) === JSON.stringify(value)));
+          combined.enum = both.length > 0 ? both : own.enum;
+        }
+        return combined;
+      };
+      if (fits.length > 0) result[key] = Object.keys(kept).length > 0 ? fits.map(narrowed) : fits;
+    }
+  }
+  // A type of its own settles a choice the earlier part left open.
+  if (overTypes.length > 0 || over.oneOf || over.anyOf) {
+    if (!over.oneOf) delete result.oneOf;
+    if (!over.anyOf) delete result.anyOf;
+  }
+  if (under.properties && over.properties) result.properties = { ...under.properties, ...over.properties };
+  if (under.required || over.required) result.required = [...new Set([...(under.required || []), ...(over.required || [])])];
+  return result;
+}
+
+// The maxProperties limits on a schema and its allOf parts. A limit on the
+// schema itself counts every property (names: null); one on a part counts the
+// names that part declares.
+function propertyLimits(spec, schema, depth = 0, whole = true) {
+  let node = schema;
+  for (let hops = 0; node && typeof node.$ref === "string" && node.$ref.startsWith("#/") && hops < 20; hops += 1) {
+    node = node.$ref.slice(2).split("/").map((segment) => segment.replace(/~1/g, "/").replace(/~0/g, "~")).reduce((current, segment) => current?.[segment], spec);
+  }
+  if (!node || typeof node !== "object" || depth > 6) return [];
+  const limits = [];
+  if (typeof node.maxProperties === "number") {
+    limits.push({ names: whole ? null : new Set(Object.keys(node.properties || {})), max: node.maxProperties });
+  }
+  for (const part of Array.isArray(node.allOf) ? node.allOf : []) limits.push(...propertyLimits(spec, part, depth + 1, false));
+  return limits;
 }
 
 // The shapes a schema allows: each oneOf/anyOf option, flattened, or itself.
@@ -403,7 +493,17 @@ function numberFor(shape, integer) {
 //
 // When changes is an array, every spec value that had to be converted or
 // replaced is recorded there with its path, so the doc can say so.
+// An example is for reading. Below the first levels, and once an example
+// has grown large (Stripe's expandable objects nest dozens of objects with
+// dozens of fields each), objects show their required fields only, so one
+// doc does not run to hundreds of kilobytes.
+const FULL_OBJECT_DEPTH = 3;
+const EXAMPLE_VALUE_BUDGET = 300;
+let exampleValues = 0;
+
 export function exampleFor(spec, schema, mode = "any", depth = 0, path = "", changes = null) {
+  if (depth === 0) exampleValues = 0;
+  exampleValues += 1;
   const resolved = resolveSchema(spec, schema);
   if (!resolved) {
     return "value";
@@ -446,10 +546,23 @@ export function exampleFor(spec, schema, mode = "any", depth = 0, path = "", cha
 
   // The first option of a oneOf/anyOf, at the same depth: choosing an
   // option is not a level of nesting.
+  // With base properties beside the choice, the first shape is the base plus
+  // the first option's fields, so the option's required fields are shown.
   const variants = resolved.oneOf || resolved.anyOf;
-  if (!resolved.properties && Array.isArray(variants) && variants.length > 0) {
+  if (Array.isArray(variants) && variants.length > 0) {
     const first = expandShapes(spec, resolved)[0];
     if (first && first !== resolved && !(first.oneOf || first.anyOf)) {
+      // A field the base and the option both define takes the option's
+      // narrower keywords (an enum or pattern the base leaves open), so the
+      // example fits the option it shows.
+      const option = expandShapes(spec, variants[0])[0];
+      if (option?.properties && resolved.properties) {
+        const properties = { ...first.properties };
+        for (const name of Object.keys(resolved.properties)) {
+          if (name in option.properties) properties[name] = layered(spec, option.properties[name], resolved.properties[name], depth);
+        }
+        return exampleFor(spec, { ...first, properties }, mode, depth, path, changes);
+      }
       return exampleFor(spec, first, mode, depth, path, changes);
     }
     return exampleFor(spec, variants[0], mode, depth + 1, path, changes);
@@ -462,15 +575,58 @@ export function exampleFor(spec, schema, mode = "any", depth = 0, path = "", cha
       return null;
     case "object": {
       const payload = {};
+      const required = new Set(resolved.required || []);
+      const brief = depth >= FULL_OBJECT_DEPTH || exampleValues > EXAMPLE_VALUE_BUDGET;
+      // A required name the spec does not define gets a visible placeholder.
+      for (const name of required) {
+        if (!(name in (resolved.properties || {}))) payload[name] = `<${name}>`;
+      }
       for (const [name, propertySchema] of Object.entries(resolved.properties || {})) {
+        if (brief && !required.has(name)) continue;
         if (includeProperty(spec, propertySchema, mode)) {
           payload[name] = exampleFor(spec, propertySchema, mode, depth + 1, path ? `${path}.${name}` : name, changes);
+        }
+      }
+      // minProperties on a map with no named fields to fill it: sample keys.
+      if (typeof resolved.minProperties === "number" && Object.keys(payload).length < resolved.minProperties) {
+        // Named fields first (a brief example may have left them out), then
+        // sample keys where other keys are allowed.
+        for (const [name, propertySchema] of Object.entries(resolved.properties || {})) {
+          if (Object.keys(payload).length >= resolved.minProperties) break;
+          if (name in payload || !includeProperty(spec, propertySchema, mode)) continue;
+          payload[name] = exampleFor(spec, propertySchema, mode, depth + 1, path ? `${path}.${name}` : name, changes);
+        }
+        const extra = resolved.additionalProperties;
+        for (let index = 1; extra !== false && Object.keys(payload).length < resolved.minProperties && index <= 5; index += 1) {
+          const name = index === 1 ? "key" : `key${index}`;
+          if (name in payload) continue;
+          payload[name] = extra && typeof extra === "object" ? exampleFor(spec, extra, mode, depth + 1, path ? `${path}.${name}` : name, changes) : "value";
+        }
+      }
+      // not: { required: [a, b] } rules out sending a and b together
+      // (Cloudflare: unit or standalone, not both): drop an optional one.
+      const ruledOut = Array.isArray(resolved.not?.required) ? resolved.not.required : null;
+      if (ruledOut && ruledOut.length > 0 && ruledOut.every((name) => name in payload)) {
+        const drop = [...ruledOut].reverse().find((name) => !required.has(name));
+        if (drop) delete payload[drop];
+      }
+      // maxProperties, on the schema or on an allOf part (Cloudflare: one
+      // interrupt of three, plus the fields another part adds): optional
+      // fields go, last first, until the count fits.
+      for (const { names, max } of propertyLimits(spec, schema)) {
+        const counted = Object.keys(payload).filter((name) => !names || names.has(name));
+        for (const name of counted.reverse()) {
+          if (counted.length <= max) break;
+          if (required.has(name)) continue;
+          delete payload[name];
+          counted.splice(counted.indexOf(name), 1);
         }
       }
       return payload;
     }
     case "array": {
-      const count = Math.max(1, typeof resolved.minItems === "number" ? resolved.minItems : 1);
+      // One item to show the shape, more if minItems asks, none if maxItems is 0.
+      const count = Math.min(Math.max(1, typeof resolved.minItems === "number" ? resolved.minItems : 1), typeof resolved.maxItems === "number" ? resolved.maxItems : Infinity);
       return Array.from({ length: Math.min(count, 5) }, (_, item) => exampleFor(spec, resolved.items, mode, depth + 1, `${path}[]`, item === 0 ? changes : null));
     }
     case "integer":
@@ -510,7 +666,12 @@ export function conformValue(spec, value, schema, mode = "any", depth = 0, path 
   if (shapes.length === 0 || depth >= MAX_EXAMPLE_DEPTH) {
     return { value, changes };
   }
-  if (valueProblems(spec, value, shapes, kind).length === 0) {
+  // A request object must also carry its required fields, which the
+  // problems list leaves to the caller at the value's own level (Cloudflare's
+  // PATCH example sends an env var without its required type).
+  const lacksRequired = (shape) => kind === "request" && value && typeof value === "object" && !Array.isArray(value)
+    && (shape.required || []).some((key) => !(key in value) && shape.properties?.[key] && includeProperty(spec, shape.properties[key], mode));
+  if (valueProblems(spec, value, shapes, kind).length === 0 && !shapes.every(lacksRequired)) {
     return { value, changes };
   }
   // The option the value already fits best.
@@ -590,4 +751,13 @@ export function conformValue(spec, value, schema, mode = "any", depth = 0, path 
     return replace(problem);
   }
   return { value: current, changes };
+}
+
+// The type a table documents for a schema: OpenAPI 3.1 type arrays
+// ([string, "null"]) give their non-null type, with nullability as a separate
+// note. The generator and the validator both use this, so they agree.
+export function primaryType(resolved) {
+  const types = [].concat(resolved?.type || []);
+  if (types.length <= 1) return types[0];
+  return types.find((candidate) => candidate !== "null") || "null";
 }

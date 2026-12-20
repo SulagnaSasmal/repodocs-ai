@@ -1,0 +1,66 @@
+{
+  "about": "Public OpenAPI files the real-world gate generates docs from and validates. Each is pinned to a commit and checked against its sha256, so a run always tests the same bytes. To add one: pick a commit, record its URL, hash and licence, and run npm run test:real-world -- <name>.",
+  "limits": {
+    "generateSeconds": 300,
+    "validateSeconds": 420,
+    "outputMegabytes": 60
+  },
+  "specs": [
+    {
+      "name": "galaxy",
+      "description": "Scalar Galaxy, an OpenAPI 3.1 test document",
+      "url": "https://raw.githubusercontent.com/scalar/scalar/d03d759260c804ec290729d2c72b75db0481b96c/packages/galaxy/src/documents/3.1.yaml",
+      "file": "galaxy.yaml",
+      "sha256": "840026c45ca4b3e474f3904d9402016ef1d36b008b76bbda1d7d4340e3fccd42",
+      "licence": "MIT"
+    },
+    {
+      "name": "box",
+      "description": "Box Platform API, OpenAPI 3.0 with #fragment path keys and required-but-undefined fields",
+      "url": "https://raw.githubusercontent.com/box/box-openapi/cdd4cafcb673f813c4ba256478db218e16c20a05/openapi.json",
+      "file": "box.json",
+      "sha256": "2051af8a69f90800dd047c062e5e5881ee9a8f87695b27be9d2a7ca627d73d26",
+      "licence": "Apache-2.0"
+    },
+    {
+      "name": "twilio",
+      "description": "Twilio API v2010, OpenAPI 3.0 form bodies with blank summaries",
+      "url": "https://raw.githubusercontent.com/twilio/twilio-oai/67eef840d6932e4cb5f6f43db59cda2bbfcd82bf/spec/json/twilio_api_v2010.json",
+      "file": "twilio.json",
+      "sha256": "8f8e40c6f0e3c9bda98cacb0610316ac2f86ceb5ef4cb68486bb2f6c99e37f3b",
+      "licence": "MIT"
+    },
+    {
+      "name": "openai",
+      "description": "OpenAI API, OpenAPI 3.1 with type lists, nested choices and query strings in path keys",
+      "url": "https://raw.githubusercontent.com/openai/openai-openapi/d7c0e715ec6c6a06f9eb8d20cc3d5a0949a7096a/openapi.yaml",
+      "file": "openai.yaml",
+      "sha256": "0f3a0cd326f91e77857675fb3092aa1ad30d41c58f8375dd7d392c314087c909",
+      "licence": "MIT"
+    },
+    {
+      "name": "stripe",
+      "description": "Stripe API, OpenAPI 3.0 form-encoded bodies, deepObject queries and deep expandable objects",
+      "url": "https://raw.githubusercontent.com/stripe/openapi/a247654c030daab5b5971d3a8d6deba1f44e6ff2/openapi/spec3.yaml",
+      "file": "stripe.yaml",
+      "sha256": "585b581504ae0d6760b823cdfae4ac8a218b53f2c32c0135f6a4e35a84d874f6",
+      "licence": "MIT"
+    },
+    {
+      "name": "github",
+      "description": "GitHub REST API, OpenAPI 3.0 with large shared components",
+      "url": "https://raw.githubusercontent.com/github/rest-api-description/b92256ce46b5b43d8b43e016c9a8158167a23b0a/descriptions/api.github.com/api.github.com.yaml",
+      "file": "github.yaml",
+      "sha256": "0e881a948b0d7726a4affd52d6917e97e5c9c229fd49786e1377096d61cdc90e",
+      "licence": "MIT"
+    },
+    {
+      "name": "cloudflare",
+      "description": "Cloudflare API, 22 MB of OpenAPI 3.0 with allOf envelopes that contradict themselves",
+      "url": "https://raw.githubusercontent.com/cloudflare/api-schemas/4f22ea7c0d279a3b0e4903c04b851d383fc10771/openapi.yaml",
+      "file": "cloudflare.yaml",
+      "sha256": "ed05f620357543cf999dda932ee0a0436bc5944fdbf6d1d9012fc369d0deed1a",
+      "licence": "BSD-3-Clause"
+    }
+  ]
+}

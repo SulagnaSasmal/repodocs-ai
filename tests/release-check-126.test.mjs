@@ -80,7 +80,7 @@ describe("generated docs (v1.2.6 retest)", () => {
   it.each(["velo", "ledger"])("from the %s spec pass every check and the markdownlint step", async (base) => {
     const result = await run("validate-docs.mjs", [path.join(bases[base], "generated"), "--specs", path.join(bases[base], "openapi")]);
     expect(result.output).not.toContain("[FAIL]");
-    const lint = spawnSync(process.execPath, [path.join(repoRoot, "node_modules", "markdownlint-cli", "markdownlint.js"), "--config", path.join(repoRoot, ".markdownlint.json"), path.join(bases[base], "generated")], { encoding: "utf8" });
+    const lint = spawnSync(process.execPath, [path.join(repoRoot, "node_modules", "markdownlint-cli", "markdownlint.js"), "--config", path.join(repoRoot, ".markdownlint.json"), "generated"], { cwd: bases[base], encoding: "utf8" });
     expect(lint.status, lint.stderr).toBe(0);
   });
 
@@ -144,7 +144,9 @@ describe("generator safety (v1.2.6 retest)", () => {
     const root = await fs.mkdtemp(path.join(work, "link-"));
     const elsewhere = await fs.mkdtemp(path.join(work, "elsewhere-"));
     await fs.mkdir(path.join(root, "out"));
-    await fs.symlink(elsewhere, path.join(root, "out", "endpoints"));
+    // Directory junctions exercise the same write-through guard on Windows
+    // without requiring administrator privileges or Developer Mode.
+    await fs.symlink(elsewhere, path.join(root, "out", "endpoints"), process.platform === "win32" ? "junction" : "dir");
     const result = spawnSync(process.execPath, [script("generate-openapi-docs.mjs"), fixtures.ledger, path.join(root, "out")], { encoding: "utf8" });
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("is a symbolic link; refusing to write through it");

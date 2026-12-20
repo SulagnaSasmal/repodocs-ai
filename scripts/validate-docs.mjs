@@ -52,7 +52,8 @@ for (const check of checks) {
     maxBuffer: 64 * 1024 * 1024
   });
   const output = `${result.stdout || ""}${result.stderr || ""}`.trim();
-  const skipLine = output.match(/^Skipped [^:\n]+:\s*(.+)$/m);
+  // The separator includes a space; a Windows drive letter does not.
+  const skipLine = output.match(/^Skipped [^\n]+?:[ \t]+(.+)$/m);
   const status = result.status !== 0
     ? "FAIL"
     : skipLine

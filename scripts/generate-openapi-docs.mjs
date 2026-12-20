@@ -2,16 +2,18 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as yaml from "js-yaml";
-import { conformValue, exampleFor, includeProperty as includeForMode, resolveSchema as resolveSharedSchema, valueProblems } from "./lib/schema-values.mjs";
+import { conformValue, exampleFor, includeProperty as includeForMode, primaryType, resolveSchema as resolveSharedSchema, valueProblems } from "./lib/schema-values.mjs";
 import { splitByFences } from "./lib/markdown-blocks.mjs";
 import { defaultLintConfig, fixMarkdown, lintConfigFor } from "./lib/markdown-lint.mjs";
+import { parseSpecText } from "./lib/spec-loader.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const repoRoot = path.resolve(__dirname, "..");
 
 function normalizeText(value, fallback = "") {
-  if (typeof value !== "string") {
+  // An empty or blank string (Twilio: summary: "") says nothing either.
+  if (typeof value !== "string" || value.trim() === "") {
     return fallback;
   }
 
@@ -198,7 +200,12 @@ function cleanSpecText(text) {
 // mixes _x_ and *x* or leaves a stray asterisk passes MD037, MD049 and MD050.
 // snake_case words and code spans are left alone.
 function normaliseEmphasis(text) {
-  return String(text).split(/(`+[^`\n]*?`+)/).map((part, index) => (index % 2 === 1 ? part : part
+  // Code spans are still written with \u0000 markers here. A template tag
+  // written around a code span ({{`waitTime`}}) becomes one code span.
+  return String(text).replace(/\{\{\s*`([^`\n]+)`\s*\}\}/g, "\u0000{{$1}}\u0000").split(/(`+[^`\n]*?`+|\u0000+[^\u0000\n]*?\u0000+)/).map((part, index) => (index % 2 === 1 ? part : part
+    // A template tag in spec prose ({{waitTime}}, mustache) is code, shown as
+    // such, not a placeholder someone forgot to fill.
+    .replace(/\{\{[^{}\n]*\}\}/g, (tag) => `\u0000${tag}\u0000`)
     .replace(/(^|[\s([])__(?=\S)([^_\n]*?\S)__(?=$|[\s.,;:!?)\]])/g, "$1**$2**")
     .replace(/(^|[\s([])_(?=\S)([^_\n]*?\S)_(?=$|[\s.,;:!?)\]])/g, "$1*$2*")
     .replace(/\\\*|\*\*(?=\S)([^*\n]*?\S)\*\*|\*(?=[^\s*])([^*\n]*?[^\s*\\])\*|\*/g, (match) => (match === "*" ? "\\*" : match)))).join("");
@@ -210,6 +217,7 @@ function tidyMarkdown(text) {
   const lines = String(text).split("\n");
   const out = [];
   let fence = null;
+  let orderedOffset = 0;
   const isList = (line) => /^\s*(?:[-*+]|\d+[.)])\s+/.test(line);
   const blankBefore = () => {
     if (out.length > 0 && out[out.length - 1].trim() !== "") out.push("");
@@ -239,12 +247,23 @@ function tidyMarkdown(text) {
     }
     if (isList(line)) {
       line = line.replace(/^(\s*)[*+](\s+)/, "$1-$2");
+      // A sub-list is indented to its parent item's text: one indented by a
+      // tab or by fewer spaces (" - a" under "1. b") is otherwise not nested,
+      // or nested too deep for MD007, once tabs become spaces.
+      const topLevel = /^((?:[-*+]|\d+[.)])[ \t]+)/.exec(line);
+      if (topLevel) {
+        orderedOffset = topLevel[1].replace(/\t/g, " ").length;
+      } else if (orderedOffset > 0) {
+        const indent = /^([ \t]*)/.exec(line)[1];
+        if (indent.includes("\t") || indent.length < orderedOffset) line = `${" ".repeat(orderedOffset)}${line.trimStart()}`;
+      }
       if (out.length > 0 && out[out.length - 1].trim() !== "" && !isList(out[out.length - 1]) && !/^\s+\S/.test(out[out.length - 1])) out.push("");
       out.push(line);
       const next = lines[index + 1];
       if (next !== undefined && next.trim() !== "" && !isList(next) && !/^\s+\S/.test(next)) out.push("");
       continue;
     }
+    if (line.trim() !== "" && !/^\s/.test(line)) orderedOffset = 0;
     out.push(normaliseEmphasis(line));
   }
   // A fence the spec never closes would turn the rest of the doc into code.
@@ -263,6 +282,12 @@ function codeSpan(value) {
   const longest = Math.max(...(text.match(/`+/g) || [""]).map((run) => run.length));
   const fence = "\u0000".repeat(longest + 1);
   return `${fence} ${text} ${fence}`;
+}
+
+// An enum value as code. The empty string is shown as "", since an empty
+// code span renders as two backticks.
+function enumSpan(value) {
+  return value === "" ? '\u0000""\u0000' : codeSpan(value);
 }
 
 // A fenced code block whose fence is longer than any backtick run inside it,
@@ -288,14 +313,37 @@ function localDate() {
 // they cannot add a second "## Authentication" to a generated doc.
 function demoteHeadings(text) {
   const source = tidyMarkdown(cleanSpecText(text));
-  const levels = [...source.matchAll(/^(#{1,6})\s+/gm)].map((match) => match[1].length);
+  // Headings outside fenced code only.
+  const lines = source.split("\n");
+  let fence = null;
+  const headingAt = lines.map((line) => {
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fence) {
+      if (fenceMatch && fenceMatch[1][0] === fence[0] && fenceMatch[1].length >= fence.length) fence = null;
+      return null;
+    }
+    if (fenceMatch) {
+      fence = fenceMatch[1];
+      return null;
+    }
+    return /^(#{1,6})(\s+)/.exec(line);
+  });
+  const levels = headingAt.filter(Boolean).map((match) => match[1].length);
   if (levels.length === 0) {
     return source;
   }
   // The spec's highest heading becomes ###, and every other heading keeps its
-  // distance from it, so the hierarchy never skips a level.
+  // distance from it, but never more than one level below the heading before
+  // it (or below the doc's ## section), so the hierarchy never skips (MD001).
   const shift = 3 - Math.min(...levels);
-  return source.replace(/^(#{1,6})(\s+)/gm, (match, hashes, space) => `${"#".repeat(Math.min(Math.max(hashes.length + shift, 3), 6))}${space}`);
+  let previous = 2;
+  return lines.map((line, index) => {
+    const match = headingAt[index];
+    if (!match) return line;
+    const level = Math.min(Math.max(match[1].length + shift, 3), previous + 1, 6);
+    previous = level;
+    return `${"#".repeat(level)}${match[2]}${line.slice(match[0].length)}`;
+  }).join("\n");
 }
 
 function resolveSchema(spec, schema) {
@@ -370,8 +418,11 @@ function otherServers(spec) {
     : `\n\nOther servers in the spec:\n\n${servers.map((server) => `- ${codeSpan(server.url)}${server.description ? `: ${server.description}` : ""}`).join("\n")}`;
 }
 
-function serverUrl(spec, fallback) {
-  const server = spec.servers?.[0];
+// The first server for a call: an operation's own servers, then its path's,
+// then the spec's (Box sends uploads to upload.box.com).
+function serverUrl(spec, fallback, pathItem = null, operation = null) {
+  const servers = operation?.servers?.length ? operation.servers : pathItem?.servers?.length ? pathItem.servers : spec.servers;
+  const server = servers?.[0];
   const url = normalizeText(server?.url);
   if (!url) {
     return fallback;
@@ -394,24 +445,28 @@ function typeCell(spec, schema) {
   return label.includes("<") && !label.includes("|") ? codeSpan(label) : label;
 }
 
-function schemaTypeLabel(spec, schema) {
+// depth stops recursive schemas (an "any JSON value" anyOf whose array
+// option holds itself): past it, the label is the generic one.
+function schemaTypeLabel(spec, schema, depth = 0) {
   const resolved = resolveSchema(spec, schema);
   if (!resolved) {
     return "string";
   }
+  if (depth > 4) {
+    return primaryType(resolved) || (resolved.oneOf || resolved.anyOf ? "any" : resolved.properties ? "object" : "any");
+  }
 
   // OpenAPI 3.1 type arrays: the non-null type; "Nullable" is a separate note.
-  const types = [].concat(resolved.type || []);
-  const type = types.length > 1 ? (types.find((candidate) => candidate !== "null") || "null") : types[0];
+  const type = primaryType(resolved);
 
   if (type === "array") {
-    return `array<${schemaTypeLabel(spec, resolved.items)}>`;
+    return `array<${schemaTypeLabel(spec, resolved.items, depth + 1)}>`;
   }
 
   const choices = resolved.oneOf || resolved.anyOf;
   if (!resolved.type && Array.isArray(choices) && choices.length > 0) {
     // oneOf: exactly one shape matches; anyOf: one or more may.
-    return `${resolved.oneOf ? "one of" : "any of"}: ${[...new Set(choices.map((choice) => schemaTypeLabel(spec, choice)))].join(" \\| ")}`;
+    return `${resolved.oneOf ? "one of" : "any of"}: ${[...new Set(choices.map((choice) => schemaTypeLabel(spec, choice, depth + 1)))].join(" \\| ")}`;
   }
 
   // A schema with no type and no structure accepts any value.
@@ -437,11 +492,11 @@ function buildConstraintNotes(spec, schema, ownerDescription = "") {
 
   const notes = [];
   if (Array.isArray(resolved.enum) && resolved.enum.length > 0) {
-    notes.push(`Allowed values: ${resolved.enum.map((value) => codeSpan(value)).join(", ")}`);
+    notes.push(`Allowed values: ${resolved.enum.map((value) => enumSpan(value)).join(", ")}`);
   }
-  const itemSchema = resolved.type === "array" ? resolveSchema(spec, resolved.items) : null;
+  const itemSchema = primaryType(resolved) === "array" ? resolveSchema(spec, resolved.items) : null;
   if (Array.isArray(itemSchema?.enum) && itemSchema.enum.length > 0) {
-    notes.push(`Allowed values for each item: ${itemSchema.enum.map((value) => codeSpan(value)).join(", ")}`);
+    notes.push(`Allowed values for each item: ${itemSchema.enum.map((value) => enumSpan(value)).join(", ")}`);
   }
   if (resolved.nullable === true || (Array.isArray(resolved.type) && resolved.type.includes("null"))) {
     notes.push("Nullable");
@@ -456,7 +511,7 @@ function buildConstraintNotes(spec, schema, ownerDescription = "") {
     notes.push(`Maximum length: ${resolved.maxLength}`);
   }
   if (resolved.default !== undefined) {
-    notes.push(`Default: ${typeof resolved.default === "object" ? JSON.stringify(resolved.default) : resolved.default}`);
+    notes.push(`Default: ${typeof resolved.default === "object" ? JSON.stringify(resolved.default) : resolved.default === "" ? '""' : resolved.default}`);
   }
   if (resolved.format) {
     notes.push(`Format: ${resolved.format}`);
@@ -603,8 +658,17 @@ function buildAuthenticationText(spec, operation, pathItem = null) {
     ? operation.security
     : (Array.isArray(spec.security) ? spec.security : []);
 
-  if (securityRequirements.length === 0) {
+  // An empty requirement ({}) means the operation can be called without
+  // credentials: with nothing else, no authentication; beside other
+  // requirements, authentication is optional.
+  const isEmpty = (requirement) => Object.keys(requirement || {}).length === 0;
+  const withSchemes = securityRequirements.filter((requirement) => !isEmpty(requirement));
+  if (withSchemes.length === 0) {
     return noSecurityText(spec, extractParameters(spec, operation, pathItem || {}));
+  }
+  if (withSchemes.length < securityRequirements.length) {
+    const optional = summarizeSecuritySchemes(spec, withSchemes, { brief: true });
+    return `Authentication is optional: the operation can be called without credentials${optional.length > 0 ? `, or with ${optional.join(" or ")}` : ""}.`;
   }
 
   const summaries = summarizeSecuritySchemes(spec, securityRequirements, { brief: true });
@@ -758,7 +822,8 @@ function buildParameterRows(spec, parameters) {
       const required = parameter.required ? "yes" : "no";
       const description = tableCell(joinSentenceParts([
         normalizeText(parameter.description, "Needs SME input"),
-        ...(parameter.deprecated ? ["Deprecated"] : []),
+        // deprecated may be set on the parameter or on its schema (Cloudflare).
+        ...(parameter.deprecated || resolveSchema(spec, parameter.schema)?.deprecated ? ["Deprecated"] : []),
         ...buildConstraintNotes(spec, parameter.schema, parameter.description)
       ]));
       const row = `| ${tableCell(parameter.name)} | ${type} | ${required} | ${description} |`;
@@ -771,7 +836,7 @@ function buildParameterRows(spec, parameters) {
 // its own row with its type, allowed values and default.
 function isDeepObject(spec, parameter) {
   const schema = resolveSchema(spec, parameter.schema) || {};
-  return parameter.in === "query" && parameter.style === "deepObject" && (schema.type === "object" || schema.properties);
+  return parameter.in === "query" && parameter.style === "deepObject" && (primaryType(schema) === "object" || schema.properties);
 }
 
 function deepObjectRows(spec, parameter) {
@@ -816,6 +881,17 @@ function buildSplitParameterSections(spec, parameters) {
   return { pathSection, querySection, headerSection, headerParams, cookieSection, cookieParams };
 }
 
+// A header value as OpenAPI's simple style writes it: an array as a,b,c and
+// an object as k,v (or k=v when exploded). A parameter described by content
+// (a JSON media type) is sent as JSON.
+function simpleStyleValue(parameter, value) {
+  if (value === null || typeof value !== "object") return String(value);
+  if (parameter?.content) return JSON.stringify(value);
+  const text = (item) => (item !== null && typeof item === "object" ? JSON.stringify(item) : String(item));
+  if (Array.isArray(value)) return value.map(text).join(",");
+  return Object.entries(value).map(([key, item]) => (parameter?.explode ? `${key}=${text(item)}` : `${key},${text(item)}`)).join(",");
+}
+
 function refName(schema) {
   return typeof schema?.$ref === "string" ? schema.$ref.split("/").pop() : "";
 }
@@ -855,8 +931,10 @@ function bodyFieldRows(spec, schema, requestBodyIsRequired, prefix = "", depth =
       continue;
     }
     const child = resolveSchema(spec, propertySchema);
-    const choices = child && !child.properties ? (child.oneOf || child.anyOf) : null;
-    if (child?.properties) {
+    // An allOf merge leaves properties: {} on an array, so look for fields.
+    const hasFields = (shape) => Boolean(shape?.properties) && Object.keys(shape.properties).length > 0;
+    const choices = child && !hasFields(child) ? (child.oneOf || child.anyOf) : null;
+    if (hasFields(child) && primaryType(child) !== "array") {
       rows.push(...bodyFieldRows(spec, propertySchema, false, fullName, depth + 1, optionLabel, nextAncestors, seen));
     } else if (Array.isArray(choices) && choices.length > 0) {
       // A field that takes one of several object shapes: list each shape's
@@ -864,12 +942,14 @@ function bodyFieldRows(spec, schema, requestBodyIsRequired, prefix = "", depth =
       choices.forEach((choice, index) => {
         const resolvedChoice = resolveSchema(spec, choice);
         const name = normalizeText(resolvedChoice?.title) || refName(choice);
-        const label = `Option ${index + 1} of ${choices.length}${name ? ` (${name})` : ""}. `;
+        // Inside another option, the label keeps the outer one, so rows of
+        // the same name under different outer options stay apart.
+        const label = `${optionLabel}Option ${index + 1} of ${choices.length}${name ? ` (${name})` : ""}. `;
         rows.push(...bodyFieldRows(spec, choice, false, fullName, depth + 1, label, nextAncestors, seen));
       });
-    } else if (child?.type === "array") {
+    } else if (primaryType(child) === "array") {
       const item = resolveSchema(spec, child.items);
-      if (item?.properties) {
+      if (hasFields(item)) {
         rows.push(...bodyFieldRows(spec, child.items, false, `${fullName}[]`, depth + 1, optionLabel, nextAncestors, seen));
       }
     }
@@ -962,6 +1042,38 @@ function formFieldName(name) {
   return String(name).replace(/[=;@<>"`$\\\r\n\t\u0000-\u001f]/g, "");
 }
 
+// Form fields as name=value pairs, encoded the way OpenAPI says for
+// application/x-www-form-urlencoded: style deepObject gives
+// metadata[order_id]=... and expand[0]=...; the default (style form,
+// explode true) repeats an array's name for each item and sends an object's
+// properties as fields of their own; explode false joins with commas. An
+// empty object or array sends nothing.
+function formPairs(fields, encoding = {}) {
+  const pairs = [];
+  const deep = (prefix, value) => {
+    if (Array.isArray(value)) value.forEach((item, index) => deep(`${prefix}[${index}]`, item));
+    else if (value && typeof value === "object") Object.entries(value).forEach(([key, item]) => deep(`${prefix}[${key}]`, item));
+    else pairs.push([prefix, value]);
+  };
+  for (const [name, value] of fields) {
+    const style = encoding?.[name]?.style || "form";
+    const explode = encoding?.[name]?.explode ?? style === "form";
+    if (value === null || typeof value !== "object") {
+      pairs.push([name, value]);
+    } else if (style === "deepObject") {
+      deep(name, value);
+    } else if (Array.isArray(value)) {
+      if (explode) value.forEach((item) => pairs.push([name, typeof item === "object" ? JSON.stringify(item) : item]));
+      else if (value.length > 0) pairs.push([name, value.map((item) => (typeof item === "object" ? JSON.stringify(item) : item)).join(",")]);
+    } else if (explode) {
+      for (const [key, item] of Object.entries(value)) pairs.push([key, typeof item === "object" ? JSON.stringify(item) : item]);
+    } else if (Object.keys(value).length > 0) {
+      pairs.push([name, Object.entries(value).flat().join(",")]);
+    }
+  }
+  return pairs;
+}
+
 function buildRequestBodyArgs(body, spec = null) {
   if (!body) {
     return [];
@@ -972,15 +1084,35 @@ function buildRequestBodyArgs(body, spec = null) {
     return [`-H "Content-Type: ${shellText(body.type)}"`, `-d '${JSON.stringify(body.value).replace(/'/g, "'\\''")}'`];
   }
   if (body.kind === "form") {
+    // A required map with no entries would send nothing; show one entry.
+    const formSchema = spec ? resolveSchema(spec, body.schema) || {} : {};
+    const shown = fields.map(([name, value]) => {
+      const fieldSchema = resolveSchema(spec, formSchema.properties?.[name]) || {};
+      const entrySchema = fieldSchema.additionalProperties;
+      if (value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).length === 0 && (formSchema.required || []).includes(name) && entrySchema) {
+        return [name, { key: entrySchema === true ? "value" : exampleFor(spec, entrySchema, "request", 1) }];
+      }
+      return [name, value];
+    });
     return [
       `-H "Content-Type: ${shellText(body.type)}"`,
-      ...fields.map(([name, value]) => `--data-urlencode "${formFieldName(name)}=${shellText(fieldText(value))}"`)
+      ...formPairs(shown, body.encoding).map(([name, value]) => `--data-urlencode "${formFieldName(name)}=${shellText(String(value))}"`)
     ];
   }
   if (body.kind === "multipart") {
     // Text fields use --form-string, which never reads a file even if the
     // value starts with @ or <. File fields show a placeholder to replace.
-    const properties = resolveSchema(spec, body.schema)?.properties || {};
+    const multipartSchema = resolveSchema(spec, body.schema) || {};
+    const properties = multipartSchema.properties || {};
+    // A map with no named parts (Cloudflare's asset upload) would send
+    // nothing; show one part.
+    const extra = multipartSchema.additionalProperties;
+    if (fields.length === 0 && extra) {
+      const entry = extra === true ? {} : extra;
+      return spec && isFileField(spec, "key", entry, body.encoding)
+        ? ['-F "key=@<file>"']
+        : [`--form-string "key=${shellText(fieldText(spec && extra !== true ? exampleFor(spec, extra, "request", 1) : "value"))}"`];
+    }
     return fields.map(([name, value]) => (spec && isFileField(spec, name, properties[name], body.encoding)
       ? `-F "${formFieldName(name)}=@<file>"`
       : `--form-string "${formFieldName(name)}=${shellText(fieldText(value))}"`));
@@ -1004,6 +1136,10 @@ function buildResponseExample(spec, operation) {
   }
   const built = [];
   const original = mediaExample(spec, media.media, "response", built);
+  if (original === undefined && media.kind !== "json") {
+    // A file or other non-JSON body with no example: say what it is.
+    return { lang: "prose", text: `The response body is \u0000${media.type}\u0000. The spec gives no example of it: Needs SME input.` };
+  }
   if (original === undefined) {
     return JSON.stringify({ status: statusCode, note: "Needs SME input" }, null, 2);
   }
@@ -1188,11 +1324,13 @@ function isPlaceholderValue(spec, parameter, value) {
 function queryPairs(spec, parameter, value) {
   const encode = (text) => encodeURIComponent(String(text));
   const schema = resolveSchema(spec, parameter.schema) || {};
+  if (parameter.style === "deepObject" && value && typeof value === "object") {
+    // name[key]=value, nested and indexed: lines[0][amount]=1.
+    return formPairs([[parameter.name, value]], { [parameter.name]: { style: "deepObject" } })
+      .map(([name, entry]) => `${encode(name).replace(/%5B/g, "[").replace(/%5D/g, "]")}=${encode(entry)}`);
+  }
   if (value && typeof value === "object" && !Array.isArray(value)) {
     const primitive = Object.entries(value).filter(([, entry]) => entry === null || typeof entry !== "object");
-    if (parameter.style === "deepObject") {
-      return primitive.map(([key, entry]) => `${encode(parameter.name)}[${encode(key)}]=${encode(entry)}`);
-    }
     if (parameter.explode === false) {
       return [`${encode(parameter.name)}=${primitive.map(([key, entry]) => `${encode(key)},${encode(entry)}`).join(",")}`];
     }
@@ -1204,16 +1342,18 @@ function queryPairs(spec, parameter, value) {
       ? [`${encode(parameter.name)}=${items.map(encode).join(",")}`]
       : items.map((entry) => `${encode(parameter.name)}=${encode(entry)}`);
   }
-  if (schema.type === "object" || schema.properties) {
+  if (primaryType(schema) === "object" || schema.properties) {
     return []; // an object parameter with no usable example
   }
   return [`${encode(parameter.name)}=${encode(value)}`];
 }
 
 function buildExampleUrl(spec, route, operation, pathItem) {
-  const baseUrl = serverUrl(spec, "https://api.example.com").replace(/\/$/, "");
+  const baseUrl = serverUrl(spec, "https://api.example.com", pathItem, operation).replace(/\/$/, "");
   const parameters = extractParameters(spec, operation, pathItem);
-  let examplePath = route;
+  // A #fragment in a path key (Box: /files/{file_id}#get_shared_link) only
+  // tells operations apart; requests never send it.
+  let examplePath = route.replace(/#.*$/, "");
   const queryParams = [];
 
   for (const parameter of parameters) {
@@ -1234,7 +1374,8 @@ function buildExampleUrl(spec, route, operation, pathItem) {
     queryParams.push(`${encodeURIComponent(name)}=<api-key>`);
   }
 
-  return safeUrl(`${baseUrl}${examplePath}${queryParams.length > 0 ? `?${queryParams.join("&")}` : ""}`);
+  // A path key with its own query string (OpenAI: ?beta=true) is joined with &.
+  return safeUrl(`${baseUrl}${examplePath}${queryParams.length > 0 ? `${examplePath.includes("?") ? "&" : "?"}${queryParams.join("&")}` : ""}`);
 }
 
 // The URL goes inside double quotes in a shell command. Characters the shell
@@ -1453,7 +1594,7 @@ function buildEndpointDocument(spec, serviceName, owner, apiVersion, route, meth
     .map((parameter) => {
       const example = buildParameterExampleValue(spec, operation, parameter);
       const name = headerName(parameter.name);
-      const value = isPlaceholderValue(spec, parameter, example) ? `<${name}>` : typeof example === "object" ? JSON.stringify(example) : String(example);
+      const value = isPlaceholderValue(spec, parameter, example) ? `<${name}>` : simpleStyleValue(parameter, example);
       return `-H "${name}: ${shellText(value)}"`;
     });
   const requestBodyExample = buildRequestBodyExample(spec, operation);
@@ -1589,7 +1730,7 @@ async function parseSpec(inputPath) {
   try {
     // CORE_SCHEMA keeps values like 2018-01-01 10:00:00 as written instead of
     // turning them into local-time Date objects.
-    spec = inputPath.endsWith(".json") ? JSON.parse(raw) : yaml.load(raw, { schema: yaml.CORE_SCHEMA });
+    spec = parseSpecText(raw, inputPath);
   } catch (error) {
     throw new Error(`Could not read ${inputPath}: ${String(error.message).split("\n")[0]}`);
   }
@@ -1672,10 +1813,14 @@ async function main() {
 
   await refuseSymlink(outputDirectory);
   await refuseSymlink(endpointsDirectory);
-  await ensureDirectory(endpointsDirectory);
 
+  // Every doc is built before any is written: if one operation cannot be
+  // documented, nothing is written, so a failed run never leaves a partial
+  // set of docs behind.
+  const outputs = [];
+  const failures = [];
   const apiOverview = buildApiOverview(spec, serviceName, owner);
-  await writeOutput(path.join(outputDirectory, "api-overview.md"), escapeUntrustedHtml(apiOverview));
+  outputs.push([path.join(outputDirectory, "api-overview.md"), escapeUntrustedHtml(apiOverview)]);
   // Two routes can make the same file name (/a-b and /a/b both become
   // a-b); the second gets a number instead of overwriting the first.
   const usedSlugs = new Map();
@@ -1687,16 +1832,14 @@ async function main() {
         continue;
       }
 
-      const { endpointSlug, content } = buildEndpointDocument(
-        spec,
-        serviceName,
-        owner,
-        apiVersion,
-        route,
-        method,
-        pathItem[method],
-        pathItem
-      );
+      let built;
+      try {
+        built = buildEndpointDocument(spec, serviceName, owner, apiVersion, route, method, pathItem[method], pathItem);
+      } catch (error) {
+        failures.push(`${method.toUpperCase()} ${route}: ${error instanceof RangeError ? "a schema refers to itself too deeply to follow" : String(error?.message || error).split("\n")[0]}`);
+        continue;
+      }
+      const { endpointSlug, content } = built;
 
       let fileSlug = endpointSlug;
       for (let suffix = 2; usedSlugs.has(fileSlug); suffix += 1) {
@@ -1706,8 +1849,20 @@ async function main() {
         console.warn(`${method.toUpperCase()} ${route} would share the file name ${endpointSlug}.md with ${usedSlugs.get(endpointSlug)}; writing it as ${fileSlug}.md`);
       }
       usedSlugs.set(fileSlug, `${method.toUpperCase()} ${route}`);
-      await writeOutput(path.join(endpointsDirectory, `${fileSlug}.md`), escapeUntrustedHtml(content));
+      outputs.push([path.join(endpointsDirectory, `${fileSlug}.md`), escapeUntrustedHtml(content)]);
     }
+  }
+
+  if (failures.length > 0) {
+    throw new Error(`Could not document ${failures.length} operation(s), so no docs were written:\n${failures.map((failure) => `- ${failure}`).join("\n")}`);
+  }
+  const webhooks = Object.keys(spec.webhooks || {});
+  if (webhooks.length > 0) {
+    console.warn(`${path.basename(inputPath)} defines ${webhooks.length} webhook(s) (${webhooks.slice(0, 5).join(", ")}${webhooks.length > 5 ? ", ..." : ""}); generate documents paths only, so they have no docs.`);
+  }
+  await ensureDirectory(endpointsDirectory);
+  for (const [filePath, content] of outputs) {
+    await writeOutput(filePath, content);
   }
 
   const shownOutput = path.relative(baseDirectory, outputDirectory);
@@ -1716,7 +1871,7 @@ async function main() {
 
 main().catch((error) => {
   // A plain message for problems the user can fix; a stack only for bugs.
-  const expected = /^(Could not read|.* is a symbolic link)/.test(String(error?.message || ""));
+  const expected = /^(Could not read|Could not document|.* is a symbolic link)/.test(String(error?.message || ""));
   console.error(expected ? error.message : error);
   process.exit(1);
 });

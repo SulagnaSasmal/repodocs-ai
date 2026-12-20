@@ -1,3 +1,4 @@
+import { bashCommand, bashPath } from "./helpers/bash.mjs";
 /**
  * Validator probes
  *
@@ -131,8 +132,8 @@ describe("init and CI", () => {
     // The step that runs repodocs-ai validate (the workflow also has a lint step).
     const step = yaml.load(workflow).jobs.validate.steps.find((candidate) => /repodocs-ai#v/.test(candidate.run || "")).run;
     const pinned = step.match(/npx --yes github:SulagnaSasmal\/repodocs-ai#v[\d.]+/)[0];
-    const runnable = step.replace(pinned, `node "${path.join(repoRoot, "bin", "repodocs.mjs")}"`);
-    await expect(execFileAsync("bash", ["-c", runnable], { cwd: target })).rejects.toMatchObject({
+    const runnable = step.replace(pinned, `node "${bashPath(path.join(repoRoot, "bin", "repodocs.mjs"))}"`);
+    await expect(execFileAsync(bashCommand(), ["-c", runnable], { cwd: target })).rejects.toMatchObject({
       code: 1,
       stdout: expect.stringContaining("No Markdown docs in generated/ or docs/ yet. Nothing was checked.")
     });
@@ -431,12 +432,12 @@ describe("Apideck CRM API (v1.2.4 release check)", () => {
   });
 
   it("writes docs that pass the markdownlint config init ships", async () => {
-    await expect(execFileAsync(process.execPath, [path.join(repoRoot, "node_modules", "markdownlint-cli", "markdownlint.js"), "--config", path.join(repoRoot, ".markdownlint.json"), docs])).resolves.toBeDefined();
+    await expect(execFileAsync(process.execPath, [path.join(repoRoot, "node_modules", "markdownlint-cli", "markdownlint.js"), "--config", path.join(repoRoot, ".markdownlint.json"), "."], { cwd: docs })).resolves.toBeDefined();
   });
 
   it.each([
     ["a deepObject value outside its enum", listContacts, (doc) => doc.replace("sort%5Bby%5D=created_at", "sort%5Bby%5D=age"), "query parameter 'sort[by]' uses 'age', which is not one of its allowed values"],
-    ["a deepObject key the parameter does not have", listContacts, (doc) => doc.replace("sort%5Bby%5D=created_at", "sort%5Border%5D=created_at"), "'order' is not a key of 'sort'"],
+    ["a deepObject key the parameter does not have", listContacts, (doc) => doc.replace("sort%5Bby%5D=created_at", "sort%5Border%5D=created_at"), "names 'order', which sort does not define"],
     ["a query value above its maximum", listContacts, (doc) => doc.replace("limit=20", "limit=500"), "query parameter 'limit' is 500, above the spec's maximum of 200"],
     ["a query value of the wrong type", listContacts, (doc) => doc.replace("raw=false", "raw=maybe"), "query parameter 'raw' uses 'maybe', which is not a valid boolean"],
     ["the credentials removed from the curl", createContact, (doc) => doc.replace('  -H "Authorization: Bearer <api-key>" \\\n', ""), "the request example sends no credentials"],
@@ -445,7 +446,7 @@ describe("Apideck CRM API (v1.2.4 release check)", () => {
     ["a required header removed", createContact, (doc) => doc.replace('  -H "x-apideck-consumer-id: <x-apideck-consumer-id>" \\\n', ""), "leaves out required header 'x-apideck-consumer-id'"],
     ["a header name with a typo", createContact, (doc) => doc.replace('-H "x-apideck-app-id:', '-H "x-apideck-appid:'), "sends header 'x-apideck-appid'"],
     ["the wrong HTTP method", createContact, (doc) => doc.replace("curl -X POST", "curl -X PUT"), "the request example sends PUT, but this doc describes POST"],
-    ["the Content-Type removed from a body", createContact, (doc) => doc.replace('  -H "Content-Type: application/json" \\\n', ""), "sends a body without a Content-Type header"],
+    ["the Content-Type removed from a body", createContact, (doc) => doc.replace('  -H "Content-Type: application/json" \\\n', ""), "curl's default for -d with no Content-Type header"],
     ["a path placeholder the operation does not have", getContact, (doc) => doc.replace("apideck.com/crm/contacts/{id}", "apideck.com/crm/contacts/{contactId}"), "placeholder {contactId}, which is not a path parameter"],
     ["a nested required field removed from the body", createContact, requestJson((body) => { delete body.emails[0].email; }), "request example field 'emails[].email' is missing, and the spec requires it"],
     ["a number below its minimum", createActivity, requestJson((body) => { body.duration_seconds = -5; }), "is -5, below the spec's minimum of 0"],

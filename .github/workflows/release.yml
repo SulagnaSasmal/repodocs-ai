@@ -62,6 +62,9 @@ jobs:
       - name: Replay the regression corpus
         run: npm run test:corpus
 
+      - name: Check real-world specs on the tagged commit
+        run: npm run test:real-world
+
       - name: Check the packed install
         run: npm run check:package
 

@@ -38,6 +38,8 @@ npm test
 
 `npm test` runs the unit tests. The control-plane tests need Redis; set `REPODOCS_TEST_REDIS_URL` (for example `redis://127.0.0.1:6379/15`), or they use a Redis running on this machine, and are skipped when there is none.
 
+On Windows, use `npm.cmd` if PowerShell blocks `npm.ps1`. Run `npm.cmd ci` to restore the locked dependencies. The generated-workflow tests need Git Bash from Git for Windows; set `REPODOCS_TEST_BASH` to its `bash.exe` path for a custom installation. They do not use Windows' WSL launcher. CI also runs validation, tests and the packed-install check on Windows.
+
 Two slower checks run in CI on every pull request, and you can run them locally:
 
 - `npm run test:corpus` replays every break and legitimate edit from earlier release checks against the current validators (`tests/corpus/`). A case may get better, never worse. A change that fixes a gap a release check found should come with the case, so the gap stays fixed.

@@ -108,7 +108,12 @@ export function sectionText(content, title) {
   const all = sections(content);
   // Titles match in any case ("## Request example").
   const wanted = title.toLowerCase();
-  const section = all.find((candidate) => candidate.title.toLowerCase() === wanted) || all.find((candidate) => candidate.title.toLowerCase().startsWith(`${wanted} `));
+  // The response example goes by other names in hand-written docs
+  // ("Response JSON", "Example response", "Sample Response"); renaming the
+  // heading must not switch the comparison off.
+  const alias = wanted === "response example" ? /^(?:(?:example|sample)\s+)?responses?(?:\s+(?:examples?|json|body|samples?|payload))?$/i : null;
+  const section = all.find((candidate) => candidate.title.toLowerCase() === wanted) || all.find((candidate) => candidate.title.toLowerCase().startsWith(`${wanted} `))
+    || (alias ? all.find((candidate) => alias.test(candidate.title.trim())) : undefined);
   if (!section) {
     return null;
   }
@@ -132,7 +137,9 @@ export function fencedCode(content) {
   visit(tree, (node) => {
     if (node.type !== "code") return;
     const raw = text.slice(startOf(node), endOf(node));
-    const fence = /^[ \t]*(`{3,}|~{3,})/.exec(raw);
+    // Four spaces before the backticks make an indented code block whose
+    // text starts with them (an MkDocs admonition body, say), not a fence.
+    const fence = /^ {0,3}(`{3,}|~{3,})/.exec(raw);
     if (!fence) return; // an indented code block
     const lines = raw.split("\n");
     const closing = new RegExp(`^[ \\t]*${fence[1][0] === "`" ? "`" : "~"}{${fence[1].length},}[ \\t]*$`);
@@ -146,7 +153,7 @@ export function indentedCode(content) {
   const { text, tree } = useDoc(content);
   const blocks = [];
   visit(tree, (node) => {
-    if (node.type === "code" && !/^[ \t]*(`{3,}|~{3,})/.test(text.slice(startOf(node), endOf(node)))) {
+    if (node.type === "code" && !/^ {0,3}(`{3,}|~{3,})/.test(text.slice(startOf(node), endOf(node)))) {
       blocks.push({ body: node.value, start: startOf(node), end: endOf(node) });
     }
   });
