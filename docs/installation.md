@@ -6,7 +6,7 @@ Install the `repodocs-ai` command, set up a docs repository, generate docs from 
 
 ## Prerequisites
 
-- Node.js 22 or later (`node --version`)
+- Node.js 22.12 or later (`node --version`)
 - npm
 - Git, if you want to push the docs repository to GitHub
 
@@ -75,6 +75,6 @@ npm test
 npm run validate
 ```
 
-Running the tests needs Node.js 22 or later. Inside the clone, `node bin/repodocs.mjs <command>` runs the same CLI.
+Running the tests needs Node.js 22.12 or later. Inside the clone, `node bin/repodocs.mjs <command>` runs the same CLI.
 
 The hosted control plane and other experimental parts are described in `experimental/README.md` in the repository.

@@ -118,14 +118,9 @@ To check your own docs, use `repodocs-ai validate` instead (see [Validate Your D
 
 The final step, `lint:markdown`, prints nothing when there are no linting errors.
 
-Running `npm test`:
+Run `npm test` for the unit and adopter integration tests. See the latest CI run for current test counts.
 
-```text
- Test Files  13 passed (13)
-      Tests  508 passed (508)
-```
-
-The tests include the full adopter path (`init`, `generate`, `validate`, and the CI step `init` writes), and the CLI installed from a packed tarball. They run against eleven OpenAPI specs written by other people in `tests/fixtures/third-party/`. They check the generated docs against each spec, not only that the commands succeed.
+The tests include the full adopter path (`init`, `generate`, `validate`, and the CI step `init` writes), and the CLI installed from a packed tarball. They run against thirteen OpenAPI specs written by other people in `tests/fixtures/third-party/`. They check the generated docs against each spec, not only that the commands succeed.
 
 The real-world gate (`npm run test:real-world`, and a CI job on every pull request) goes further: it downloads seven public API descriptions, each pinned to a commit and checked against its SHA-256, generates docs from each with the CLI, and requires all five checks to pass within time and size limits. The seven are Scalar Galaxy, Box, Twilio, OpenAI, Stripe, the GitHub REST API and Cloudflare (22 MB, about 4,000 operations); the list, with licences, is in `tests/real-world/specs.json`. Before each release, a fresh AI agent also follows the README from scratch, on specs it picks itself; the procedure and past reports are in `.github/release-checks/`.
 
@@ -133,7 +128,7 @@ The real-world gate (`npm run test:real-world`, and a CI job on every pull reque
 
 Install the `repodocs-ai` command, set up a docs repository, generate docs from your OpenAPI spec, and validate them.
 
-> Requires Node.js 22 or later. Check with `node --version`.
+> Requires Node.js 22.12 or later. Check with `node --version`.
 
 ```bash
 npm install -g github:SulagnaSasmal/repodocs-ai#v2.1.0
@@ -210,6 +205,7 @@ For hand-authored docs:
 - It does not write descriptions the spec lacks. Those sections say `Needs SME input` until someone fills them in.
 - It does not document response fields as a table. Response examples, error codes and an example error body are generated; field-level response docs are written by hand.
 - When the spec's own example contradicts its schema, the generated doc does not copy the contradiction silently. Fields the schema does not define and readOnly fields in requests are left out, a value of the wrong type is converted when that is exact (`"12"` to `12`), a value that breaks the schema (wrong type, too long, outside an enum or pattern, `null`) is replaced with one that fits, and a missing required field is added; the doc lists each change for an SME to confirm.
+- Some patterns in unsupported regular-expression dialects are omitted before schema compilation; the other constraints are still checked. Passing validation does not establish that those omitted patterns hold.
 - A recursive schema (a tree, a linked list) is documented one level into itself, and examples stop ten levels deep; the checks stop at the same depth.
 - Guides are checked against the operation each curl calls, but only what the curl sends: optional parameters it leaves out are fine, and prose about an endpoint is matched only by its method and path (a warning, since prose may name another API).
 - Where a spec contradicts itself, the checks follow the reading described under [Generate Docs From Your OpenAPI Spec](#generate-docs-from-your-openapi-spec) and warn; they do not decide which reading the API really follows.
@@ -231,7 +227,7 @@ For hand-authored docs:
 To adopt it into your own docs repository, use the [Quick Start](#quick-start). To evaluate or work on the product itself, clone it:
 
 1. Clone the repository.
-2. Run `npm install`. Running the tests needs Node.js 22 or later.
+2. Run `npm install`. Running the tests needs Node.js 22.12 or later.
 3. Run `npm run validate` to verify the template packs, prompts, examples, and docs structure.
 4. Run `npm run proof:path` to run bootstrap, generation, validation and export once on the bundled example.
 5. Open `docs/index.md` for the source documentation hub, or the [published site](https://sulagnasasmal.github.io/repodocs-ai/) for the product walkthrough.
