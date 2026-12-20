@@ -144,7 +144,9 @@ describe("generator safety (v1.2.6 retest)", () => {
     const root = await fs.mkdtemp(path.join(work, "link-"));
     const elsewhere = await fs.mkdtemp(path.join(work, "elsewhere-"));
     await fs.mkdir(path.join(root, "out"));
-    await fs.symlink(elsewhere, path.join(root, "out", "endpoints"));
+    // Directory junctions exercise the same write-through guard on Windows
+    // without requiring administrator privileges or Developer Mode.
+    await fs.symlink(elsewhere, path.join(root, "out", "endpoints"), process.platform === "win32" ? "junction" : "dir");
     const result = spawnSync(process.execPath, [script("generate-openapi-docs.mjs"), fixtures.ledger, path.join(root, "out")], { encoding: "utf8" });
     expect(result.status).not.toBe(0);
     expect(result.stderr).toContain("is a symbolic link; refusing to write through it");
