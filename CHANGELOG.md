@@ -4,7 +4,7 @@ This changelog tracks product-facing changes to RepoDocs AI.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [2.1.0] - 2026-12-07
+## [2.1.0] - 2026-12-20
 
 Two changes in approach. First, nothing passes unless it was checked: a schema the validator cannot compile is now an error that says so, where before the example under it passed unseen. Second, a real-world gate in CI generates docs from seven public API descriptions and requires every check to pass. Fixes from the v2.0.1 release check (521 cases on Galaxy, Box, Stripe and Cloudflare) are included, and the README now claims only what the tests prove.
 
@@ -23,6 +23,8 @@ Two changes in approach. First, nothing passes unless it was checked: a schema t
 
 ### Fixed
 
+- **Windows checks:** npm and the installed CLI run through their JavaScript entry points instead of shell shims; workflow tests use Git Bash, and skipped-check summaries handle drive letters. CI now checks Windows validation, tests and packed installation.
+- Updated the development dependency lockfile to fix the low-severity minimatch advisory GHSA-3924-r96c-gp9w.
 - **Generated docs on real specs:**
   - Enums from `allOf` parts intersect; a later part's keywords layer on an earlier part's; examples beside a `oneOf` take the option's narrower enum or pattern.
   - Examples respect `maxProperties`, `minProperties` and `not: { required }` pairs, and request examples carry their required fields.

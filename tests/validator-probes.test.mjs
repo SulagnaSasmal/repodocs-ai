@@ -1,3 +1,4 @@
+import { bashCommand, bashPath } from "./helpers/bash.mjs";
 /**
  * Validator probes
  *
@@ -131,8 +132,8 @@ describe("init and CI", () => {
     // The step that runs repodocs-ai validate (the workflow also has a lint step).
     const step = yaml.load(workflow).jobs.validate.steps.find((candidate) => /repodocs-ai#v/.test(candidate.run || "")).run;
     const pinned = step.match(/npx --yes github:SulagnaSasmal\/repodocs-ai#v[\d.]+/)[0];
-    const runnable = step.replace(pinned, `node "${path.join(repoRoot, "bin", "repodocs.mjs")}"`);
-    await expect(execFileAsync("bash", ["-c", runnable], { cwd: target })).rejects.toMatchObject({
+    const runnable = step.replace(pinned, `node "${bashPath(path.join(repoRoot, "bin", "repodocs.mjs"))}"`);
+    await expect(execFileAsync(bashCommand(), ["-c", runnable], { cwd: target })).rejects.toMatchObject({
       code: 1,
       stdout: expect.stringContaining("No Markdown docs in generated/ or docs/ yet. Nothing was checked.")
     });
@@ -431,7 +432,7 @@ describe("Apideck CRM API (v1.2.4 release check)", () => {
   });
 
   it("writes docs that pass the markdownlint config init ships", async () => {
-    await expect(execFileAsync(process.execPath, [path.join(repoRoot, "node_modules", "markdownlint-cli", "markdownlint.js"), "--config", path.join(repoRoot, ".markdownlint.json"), docs])).resolves.toBeDefined();
+    await expect(execFileAsync(process.execPath, [path.join(repoRoot, "node_modules", "markdownlint-cli", "markdownlint.js"), "--config", path.join(repoRoot, ".markdownlint.json"), "."], { cwd: docs })).resolves.toBeDefined();
   });
 
   it.each([

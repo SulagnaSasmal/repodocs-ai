@@ -87,8 +87,8 @@ describe("fresh generated docs (v2.0.0 retest FR01 to FR06, CI01 to CI03)", () =
   });
 
   it("passes the markdownlint CLI the CI workflow runs", async () => {
-    const markdownlint = path.join(repoRoot, "node_modules", ".bin", "markdownlint");
-    await expect(execFileAsync(markdownlint, ["--config", ".markdownlint.json", "generated"], { cwd: base })).resolves.toBeDefined();
+    const markdownlint = path.join(repoRoot, "node_modules", "markdownlint-cli", "markdownlint.js");
+    await expect(execFileAsync(process.execPath, [markdownlint, "--config", ".markdownlint.json", "generated"], { cwd: base })).resolves.toBeDefined();
   });
 
   it("never writes [object Object], and keeps a path placeholder when the parameter has no example", async () => {

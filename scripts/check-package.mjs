@@ -14,9 +14,9 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { npmCommand } from "./lib/npm-command.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const npm = process.platform === "win32" ? "npm.cmd" : "npm";
 const { version } = JSON.parse(await fs.readFile(path.join(repoRoot, "package.json"), "utf8"));
 
 function step(message) {
@@ -31,7 +31,7 @@ function fail(message, output = "") {
 const work = await fs.mkdtemp(path.join(os.tmpdir(), "repodocs-package-"));
 try {
   step("npm pack");
-  const packed = JSON.parse(execFileSync(npm, ["pack", "--json", "--pack-destination", work], { cwd: repoRoot, encoding: "utf8" }));
+  const packed = JSON.parse(execFileSync(...npmCommand(["pack", "--json", "--pack-destination", work]), { cwd: repoRoot, encoding: "utf8" }));
   const tarball = path.join(work, packed[0].filename);
   console.log(`${packed[0].filename}: ${packed[0].entryCount} files, ${Math.round(packed[0].size / 1024)} KB`);
 
@@ -39,7 +39,7 @@ try {
   const project = path.join(work, "project");
   await fs.mkdir(project);
   await fs.writeFile(path.join(project, "package.json"), JSON.stringify({ name: "package-check", private: true }), "utf8");
-  execFileSync(npm, ["install", "--no-audit", "--no-fund", "--omit=dev", tarball], { cwd: project, stdio: "inherit" });
+  execFileSync(...npmCommand(["install", "--no-audit", "--no-fund", "--omit=dev", tarball]), { cwd: project, stdio: "inherit" });
 
   const cli = path.join(project, "node_modules", "repodocs-ai", "bin", "repodocs.mjs");
   const run = (...args) => spawnSync(process.execPath, [cli, ...args], { cwd: project, encoding: "utf8" });

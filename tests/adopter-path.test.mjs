@@ -1,3 +1,4 @@
+import { bashCommand, bashPath } from "./helpers/bash.mjs";
 /**
  * Adopter path tests
  *
@@ -107,7 +108,7 @@ describe.each(fixtures)("adopter path with %s", (fixture) => {
   });
 
   it("writes docs that pass the markdownlint step of the CI workflow init writes", async () => {
-    await expect(execFileAsync(process.execPath, [path.join(repoRoot, "node_modules", "markdownlint-cli", "markdownlint.js"), "--config", path.join(docsRepo, ".markdownlint.json"), path.join(docsRepo, "generated")])).resolves.toBeDefined();
+    await expect(execFileAsync(process.execPath, [path.join(repoRoot, "node_modules", "markdownlint-cli", "markdownlint.js"), "--config", path.join(docsRepo, ".markdownlint.json"), "generated"], { cwd: docsRepo })).resolves.toBeDefined();
   });
 
   it("writes one endpoint doc per operation in the spec", async () => {
@@ -246,8 +247,8 @@ describe.each(fixtures)("adopter path with %s", (fixture) => {
     // The workflow runs a pinned release through npx; run this checkout instead.
     const pinned = step.match(/npx --yes github:SulagnaSasmal\/repodocs-ai#v[\d.]+/)?.[0];
     expect(pinned).toBeTruthy();
-    const script = step.replace(pinned, `node "${path.join(repoRoot, "bin", "repodocs.mjs")}"`);
-    const { stdout } = await execFileAsync("bash", ["-c", script], { cwd: docsRepo });
+    const script = step.replace(pinned, `node "${bashPath(path.join(repoRoot, "bin", "repodocs.mjs"))}"`);
+    const { stdout } = await execFileAsync(bashCommand(), ["-c", script], { cwd: docsRepo });
     expect(stdout).toMatch(/^5 checks: (?!.*(?:skipped|failed)).*passed.*\.$/m);
   });
 });

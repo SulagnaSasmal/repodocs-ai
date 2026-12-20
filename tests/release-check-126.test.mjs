@@ -80,7 +80,7 @@ describe("generated docs (v1.2.6 retest)", () => {
   it.each(["velo", "ledger"])("from the %s spec pass every check and the markdownlint step", async (base) => {
     const result = await run("validate-docs.mjs", [path.join(bases[base], "generated"), "--specs", path.join(bases[base], "openapi")]);
     expect(result.output).not.toContain("[FAIL]");
-    const lint = spawnSync(process.execPath, [path.join(repoRoot, "node_modules", "markdownlint-cli", "markdownlint.js"), "--config", path.join(repoRoot, ".markdownlint.json"), path.join(bases[base], "generated")], { encoding: "utf8" });
+    const lint = spawnSync(process.execPath, [path.join(repoRoot, "node_modules", "markdownlint-cli", "markdownlint.js"), "--config", path.join(repoRoot, ".markdownlint.json"), "generated"], { cwd: bases[base], encoding: "utf8" });
     expect(lint.status, lint.stderr).toBe(0);
   });
 
