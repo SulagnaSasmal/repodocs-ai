@@ -4,6 +4,8 @@ unlisted: true
 
 # RepoDocs AI Spec Scorecard
 
+> Historical v1.0 planning assessment. Phase labels and completion scores below do not describe current release readiness. See the [current roadmap](https://github.com/SulagnaSasmal/repodocs-ai/blob/main/ROADMAP.md) and [README](https://github.com/SulagnaSasmal/repodocs-ai/blob/main/README.md) for the v2.1.0 core, experimental capabilities and next priorities.
+
 Strict section-by-section scorecard against the attached RepoDocs AI v1.0 specification.
 
 ## 1. Product Vision

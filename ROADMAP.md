@@ -1,97 +1,61 @@
 # RepoDocs AI Roadmap
 
-## Current Release — v1.0.0 (March 2026)
+Updated 20 December 2026. Current release: [v2.1.0](https://github.com/SulagnaSasmal/repodocs-ai/releases/tag/v2.1.0).
 
-RepoDocs AI v1.0.0 ships the full Phase 1, Phase 2, and Phase 3 foundation.
+## Current product
 
-### What is delivered
+RepoDocs AI is a repo-native CLI for creating, generating and validating API documentation. The supported adopter path is `init` ? `generate` ? `validate`, with a generated GitHub Actions workflow. The CLI installs from GitHub; it is not published to the npm registry.
 
-- 14 documentation templates across 6 categories (API, product, feature, operations, architecture, governance)
-- 6 structured AI prompt packs for generation and review
-- Complete payments API example system (9 documents + OpenAPI spec)
-- 7 validation scripts: frontmatter, structure, quality, OpenAPI examples, version compatibility, doc quality, coverage
-- 6 GitHub Actions workflows: PR validation, Pages deployment, OpenAPI regeneration, export, automation assets
-- Platform starters for MkDocs, Docusaurus, GitBook, and Next.js
-- GitLab and Bitbucket CI configurations
-- Export pipelines for Confluence, Google Docs, Notion, and PDF
-- Hosted control plane with Redis-backed queue, bearer token auth, Docker and cloud deployment manifests
-- AI-prompt-powered documentation agent with optional live Anthropic Claude review
-- Analytics report generation and knowledge graph build scripts
-- Static documentation site deployed via GitHub Pages
+### Delivered in the core
 
----
+- Markdown templates, structured AI prompt packs, metadata schemas, review checklists and complete example documentation.
+- OpenAPI-to-Markdown generation with endpoint documentation, authentication, request and response examples, and explicit SME-review warnings.
+- Five content checks: frontmatter, structure and quality, OpenAPI examples, API versions, and Markdown style.
+- Schema compilation failures reported as unchecked errors; documented handling and warnings for contradictory specifications.
+- An adopter suite using thirteen third-party fixture specs, plus a real-world gate using seven pinned public specs: Scalar Galaxy, Box, Twilio, OpenAI, Stripe, GitHub REST and Cloudflare.
+- A regression corpus, packed-install checks, Linux CI on Node.js 22/24/26, and Windows validation, tests and packed-install checks.
+- Tag-driven GitHub releases with version consistency, validation, tests, corpus, real-world and package gates.
+- A Docusaurus documentation site published through GitHub Pages.
 
-## Phase 4 — AI Execution Layer (Planned)
+See [CHANGELOG.md](CHANGELOG.md) for release details and [README.md](README.md) for supported inputs and limitations. A passing check does not establish the truth of prose or replace SME approval.
 
-**Goal:** Make "AI-prompt-powered" fully verifiable through live agent behavior.
+## Next priorities
 
-| Item | Description |
-|------|-------------|
-| Live multi-step agent | Full generate → review → diff → suggest cycle against a live LLM, not just API overview |
-| GitHub write-back | Agent commits reviewed output to a branch and opens a PR automatically |
-| Multi-model support | Support OpenAI GPT-4o as an alternative to Claude via `REPODOCS_AI_PROVIDER` env variable |
-| Agent run history UI | Surface `agents/output/last-run.json` in the control plane dashboard |
-| Hallucination score | Numeric confidence score per generated field, computed from spec cross-reference |
+| Priority | Work | Completion evidence |
+| --- | --- | --- |
+| 1 | Keep the supported CLI reliable | Linux and Windows CI, corpus, real-world specs and packed installation pass on release candidates; new defects gain regression cases |
+| 2 | Maintain dependencies and website compatibility | Reviewed dependency updates, a successful website build before merge, and a verified Pages deployment |
+| 3 | Improve validation transparency | Unsupported schema features and normalization choices are visible; documented limits agree with observed behavior |
+| 4 | Make adoption easier | A new user can install, generate, validate and configure CI by following the installation guide |
+| 5 | Decide whether to publish to npm | Package contents and install checks pass, with ownership and release automation agreed before publication |
 
----
+These are priorities, not promised delivery dates. Reliability and adoption evidence take precedence over expanding the hosted platform.
 
-## Phase 5 — Enterprise Control Plane (Planned)
+## Experimental capabilities
 
-**Goal:** Make the hosted control plane viable for teams with security and compliance requirements.
+The following exist for evaluation and internal automation, but are outside the supported core's adopter coverage:
 
-| Item | Description |
-|------|-------------|
-| Identity provider integration | SSO via Auth0 or Okta (OIDC/SAML) for control plane authentication |
-| Multi-tenant isolation | Separate job queues and artifact namespaces per team or service |
-| Horizontal worker scaling | Multiple workers consuming from shared Redis queue |
-| Job retry and dead-letter queue | Automatic retry with exponential backoff; dead-letter queue for failed jobs |
-| Audit logging | Structured log of every job request, auth event, and artifact access |
-| Rate limiting | Per-user and per-team rate limits on job submission |
-| Webhook notifications | POST to a configured webhook URL when a job finishes |
+- Hosted control plane, Redis queue, dashboard, and Docker/cloud deployment manifests.
+- Documentation agent with optional live model review.
+- Analytics reports and knowledge-graph generation.
+- Export files formatted for Confluence, Google Docs, Notion and print; these commands do not upload to those services.
+- MkDocs, Docusaurus, GitBook and Next.js starter packs, plus GitLab and Bitbucket CI configurations.
 
----
+See [experimental/README.md](experimental/README.md). Promotion into the supported product requires adopter tests, documented failure handling, deployment verification where applicable, and a defined maintenance commitment.
 
-## Phase 6 — Commercial Delivery (Planned)
+## Deferred product directions
 
-**Goal:** Make RepoDocs AI purchasable and deliverable.
+| Direction | Still needed before a product commitment |
+| --- | --- |
+| AI execution | Evaluated multi-step generation/review, provider choice, reviewed GitHub write-back, and reliable run history |
+| Enterprise control plane | External identity, tenant isolation, audit logging, operational controls, and deployment evidence |
+| Documentation intelligence | Evaluated drift detection, coverage views, semantic search, graph queries and spec-diff changelogs |
+| Commercial delivery | Validated buyer demand, distribution/support terms and a licensing decision; no paid tiers or license-key service are currently shipped |
 
-| Item | Description |
-|------|-------------|
-| Gumroad distribution | $49 individual and $149 team tiers sold via Gumroad with download access |
-| License key validation | `check-template-version.mjs` checks a license key before running automation |
-| Installer package | One-command `npx repodocs-ai init` to bootstrap a docs repo without cloning |
-| Version update notifications | Alert when a newer template pack version is available |
-| Private template registry | Team-scoped template packs stored in a private registry |
+## Historical planning documents
 
----
+[Roadmap/spec summary](docs/roadmap-spec-summary.md) and [spec scorecard](docs/spec-scorecard.md) preserve the original v1.0 planning assessment. Their phase labels and completion scores are historical; this roadmap and the current README define the present supported scope.
 
-## Phase 7 — Documentation Intelligence (Research)
+## Feedback
 
-**Goal:** Move RepoDocs AI from a documentation generation system to a documentation intelligence layer.
-
-| Item | Description |
-|------|-------------|
-| Live knowledge graph queries | Query the entity graph by service, owner, or dependency via the control plane |
-| Drift detection | Detect when an OpenAPI spec changes and flag affected documentation automatically |
-| Coverage dashboard | Visual map of documented vs undocumented endpoints per service |
-| Semantic search | Full-text search across all repository documentation via vector embeddings |
-| Changelog generation | Auto-generate a changelog entry from the diff between two OpenAPI spec versions |
-
----
-
-## Spec Coverage Map
-
-See [`docs/roadmap-spec-summary.md`](docs/roadmap-spec-summary.md) for a detailed map between the
-v1.0 product specification, current phase coverage, and remaining gaps.
-
-See [`docs/spec-scorecard.md`](docs/spec-scorecard.md) for a 17-dimension scorecard against the spec.
-
----
-
-## Feedback and Contributions
-
-To suggest a feature for the roadmap, open a [Feature Request](https://github.com/SulagnaSasmal/repodocs-ai/issues/new/choose).
-
-To report a bug, open a [Bug Report](https://github.com/SulagnaSasmal/repodocs-ai/issues/new/choose).
-
-See [`CONTRIBUTING.md`](CONTRIBUTING.md) for contribution guidelines.
+Report defects or propose features through [GitHub issues](https://github.com/SulagnaSasmal/repodocs-ai/issues). See [CONTRIBUTING.md](CONTRIBUTING.md) for checks and release steps.

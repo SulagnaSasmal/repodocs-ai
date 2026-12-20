@@ -4,6 +4,8 @@ unlisted: true
 
 # RepoDocs AI Roadmap And Spec Summary
 
+> Historical v1.0 planning assessment. Phase labels and completion scores below do not describe current release readiness. See the [current roadmap](https://github.com/SulagnaSasmal/repodocs-ai/blob/main/ROADMAP.md) and [README](https://github.com/SulagnaSasmal/repodocs-ai/blob/main/README.md) for the v2.1.0 core, experimental capabilities and next priorities.
+
 ## Current Position
 
 RepoDocs AI now implements the full foundation described for phases 1 and 2, plus a working baseline of phase 3 automation and publishing.
