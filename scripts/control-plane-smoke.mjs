@@ -1,3 +1,5 @@
+import { hideKeys } from "./lib/hide-keys.mjs";
+
 const baseUrl = process.env.REPODOCS_CONTROL_PLANE_URL || "http://127.0.0.1:4312";
 const bootstrapKey = process.env.REPODOCS_CONTROL_PLANE_BOOTSTRAP_KEY || "";
 if (!bootstrapKey) {
@@ -10,7 +12,10 @@ function delay(milliseconds) {
   return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
-async function requestJson(pathname, { method = "GET", apiKey, body, expectedStatus } = {}) {
+// `route` may hold :names, filled in from `params`. Errors print the route, not
+// the filled-in path, so they show no user or key id.
+async function requestJson(route, { method = "GET", params = {}, apiKey, body, expectedStatus } = {}) {
+  const pathname = route.replace(/:(\w+)/g, (_, name) => encodeURIComponent(params[name]));
   const headers = { Accept: "application/json" };
   if (apiKey) {
     headers["X-API-Key"] = apiKey;
@@ -37,7 +42,7 @@ async function requestJson(pathname, { method = "GET", apiKey, body, expectedSta
 
   if (expectedStatus !== undefined && response.status !== expectedStatus) {
     throw new Error(
-      `${method} ${pathname} returned ${response.status} instead of ${expectedStatus}: ${typeof payload === "string" ? payload : JSON.stringify(payload)}`
+      `${method} ${route} returned ${response.status} instead of ${expectedStatus}: ${typeof payload === "string" ? payload : JSON.stringify(payload)}`
     );
   }
 
@@ -111,8 +116,9 @@ async function main() {
   assert(createdUser, "Created user was not returned by GET /users.");
 
   const updatedDisplayName = "Smoke Test Operator Updated";
-  const updated = await requestJson(`/users/${created.payload.user.id}`, {
+  const updated = await requestJson("/users/:userId", {
     method: "PATCH",
+    params: { userId: created.payload.user.id },
     apiKey: bootstrapKey,
     expectedStatus: 200,
     body: {
@@ -122,8 +128,9 @@ async function main() {
   assert(updated.payload?.user?.display_name === updatedDisplayName, "PATCH /users did not persist the display name update.");
   console.log("Updated smoke user metadata");
 
-  const rotated = await requestJson(`/users/${created.payload.user.id}/keys`, {
+  const rotated = await requestJson("/users/:userId/keys", {
     method: "POST",
+    params: { userId: created.payload.user.id },
     apiKey: bootstrapKey,
     expectedStatus: 201,
     body: {
@@ -141,8 +148,9 @@ async function main() {
   });
   assert(rotatedAuth.payload?.authenticated_user?.id === created.payload.user.id, "Rotated key did not authenticate as the smoke user.");
 
-  await requestJson(`/users/${created.payload.user.id}/keys/${rotatedKeyId}`, {
+  await requestJson("/users/:userId/keys/:keyId", {
     method: "DELETE",
+    params: { userId: created.payload.user.id, keyId: rotatedKeyId },
     apiKey: bootstrapKey,
     expectedStatus: 200
   });
@@ -163,6 +171,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(`Control-plane smoke test failed: ${error.message}`);
+  console.error(`Control-plane smoke test failed: ${hideKeys(error.message, [bootstrapKey])}`);
   process.exitCode = 1;
 });

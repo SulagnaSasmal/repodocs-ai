@@ -628,8 +628,7 @@ function getPresentedApiKey(request) {
   }
 
   const authorization = String(request.headers.authorization || "").trim();
-  const bearerMatch = authorization.match(/^Bearer\s+(.+)$/i);
-  return bearerMatch ? bearerMatch[1].trim() : "";
+  return /^Bearer\s/i.test(authorization) ? authorization.slice("Bearer".length).trim() : "";
 }
 
 async function findAuthenticatedPrincipal(request) {
