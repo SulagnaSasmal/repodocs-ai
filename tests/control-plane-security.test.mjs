@@ -374,6 +374,15 @@ describe.skipIf(!redisAvailable)("control plane security", () => {
       expect(statuses).toContain(429);
     });
 
+    it("reads the key from an Authorization: Bearer header, whatever the case and spacing", async () => {
+      for (const value of [`Bearer ${key}`, `bearer    ${key}`]) {
+        expect(await statusOf(`${base}/users`, { headers: { Authorization: value } })).toBe(200);
+      }
+      for (const value of ["Bearer", `Bearer${key}`, `Basic ${key}`]) {
+        expect(await statusOf(`${base}/users`, { headers: { Authorization: value } })).toBe(401);
+      }
+    });
+
     it("sends the security headers on 401 responses", async () => {
       const response = await fetch(`${base}/users`);
       await response.arrayBuffer();

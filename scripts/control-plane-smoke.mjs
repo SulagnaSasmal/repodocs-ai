@@ -1,3 +1,5 @@
+import { hideKeys } from "./lib/hide-keys.mjs";
+
 const baseUrl = process.env.REPODOCS_CONTROL_PLANE_URL || "http://127.0.0.1:4312";
 const bootstrapKey = process.env.REPODOCS_CONTROL_PLANE_BOOTSTRAP_KEY || "";
 if (!bootstrapKey) {
@@ -163,6 +165,6 @@ async function main() {
 }
 
 main().catch((error) => {
-  console.error(`Control-plane smoke test failed: ${error.message}`);
+  console.error(`Control-plane smoke test failed: ${hideKeys(error.message, [bootstrapKey])}`);
   process.exitCode = 1;
 });
