@@ -5,6 +5,8 @@ import path from "node:path";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { fileURLToPath } from "node:url";
+import { htmlNodes, linkTargets } from "../scripts/lib/markdown-doc.mjs";
+import { isScriptUrl } from "../scripts/lib/html-safety.mjs";
 
 const execFileAsync = promisify(execFile);
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -236,6 +238,62 @@ describe("generate-openapi-docs with a hostile spec", () => {
     const result = await execFileAsync(process.execPath, [path.join(repoRoot, "scripts", "validate-doc-quality.mjs"), handWritten]).catch((error) => error);
     expect(result.code).toBe(1);
     expect(result.stderr).toContain("unsafe HTML that would run script on a docs site: an inline event handler (onerror on <img>), a javascript: Markdown link");
+  });
+});
+
+describe("generate-openapi-docs with HTML beside backticks and odd character codes", () => {
+  const image = "<img src=x onerror=alert(1)>";
+
+  async function generate(description) {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "repodocs-backticks-"));
+    const spec = path.join(directory, "spec.json");
+    await fs.writeFile(spec, JSON.stringify({
+      openapi: "3.0.3",
+      info: { title: "Probe", version: "1.0.0", description },
+      servers: [{ url: "https://api.example.com" }],
+      paths: { "/things": { get: {
+        summary: "List things",
+        description,
+        parameters: [{ name: "q", in: "query", description, schema: { type: "string" } }],
+        responses: { 200: { description: "OK" } }
+      } } }
+    }), "utf8");
+    const docs = path.join(directory, "docs");
+    await execFileAsync(process.execPath, [path.join(repoRoot, "scripts", "generate-openapi-docs.mjs"), spec, docs], { cwd: repoRoot });
+    return Promise.all(["api-overview.md", "endpoints/get-things.md"].map((name) => fs.readFile(path.join(docs, name), "utf8")));
+  }
+
+  it.each([
+    ["more backticks before than after", `Text \`\`${image}\` end.`],
+    ["more backticks after than before", `Text \`${image}\`\` end.`],
+    ["escaped backticks", `Text \\\`${image}\\\` end.`],
+    ["code spans that run over a line end", `Text \`one\ntwo\` ${image} \`three\` end.`],
+    ["a backtick inside an HTML attribute", `Text <a title="\`"> \`${image}\` end.`],
+    ["a code block closed by an indented fence", `Text\n\n\`\`\`text\ncode\n  \`\`\`\n\n${image}\n\n\`\`\`text\nmore\n\`\`\``],
+    ["pieces of nested comments", `Text <!-<!-- x -->- ${image} <!--<!-- --> --> end.`],
+    ["a script link between unequal backticks", "Text \`\`[a](javascript:alert(1))\` end."]
+  ])("leaves no live HTML or script link: %s", async (name, description) => {
+    for (const doc of await generate(description)) {
+      expect(htmlNodes(doc)).toEqual([]);
+      expect(linkTargets(doc).filter((link) => isScriptUrl(link.url))).toEqual([]);
+    }
+  });
+
+  it("keeps HTML in real code spans as written", async () => {
+    const [overview] = await generate(`Use \`${image}\` or \`\`a \` <b>\`\` here.`);
+    expect(overview).toContain(`\`${image}\``);
+    expect(overview).toContain("\`\`a \` <b>\`\`");
+  });
+
+  it.each(["&#x110000;x", "&#99999999;x", "&#xD800;x", "&#0;x"])("documents and checks a link with the invalid character code %s", async (target) => {
+    const [overview] = await generate(`See [a](${target}).`);
+    expect(overview).toContain("[a](");
+
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), "repodocs-codes-"));
+    await fs.writeFile(path.join(directory, "page.md"), `---\ntitle: "x"\n---\n# Page\n\nSee [a](${target}).\n`, "utf8");
+    const result = await execFileAsync(process.execPath, [path.join(repoRoot, "scripts", "validate-doc-quality.mjs"), directory]).catch((error) => error);
+    expect(`${result.stdout}${result.stderr}`).not.toContain("RangeError");
+    expect(`${result.stdout}${result.stderr}`).toContain("page.md");
   });
 });
 

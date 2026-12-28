@@ -223,7 +223,7 @@ export function htmlNodes(content) {
   const { tree } = useDoc(content);
   const found = [];
   visit(tree, (node) => {
-    if (node.type === "html") found.push({ value: node.value, start: startOf(node) });
+    if (node.type === "html") found.push({ value: node.value, start: startOf(node), end: endOf(node) });
   });
   return found;
 }
@@ -273,7 +273,7 @@ export function inlineCode(content) {
   const { tree } = useDoc(content);
   const found = [];
   visit(tree, (node) => {
-    if (node.type === "inlineCode") found.push({ value: node.value, start: startOf(node) });
+    if (node.type === "inlineCode") found.push({ value: node.value, start: startOf(node), end: endOf(node) });
   });
   return found;
 }

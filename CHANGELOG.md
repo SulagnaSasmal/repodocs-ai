@@ -4,6 +4,13 @@ This changelog tracks product-facing changes to RepoDocs AI.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Spec text in generated docs:** code spans in descriptions are read with the Markdown parser, so text beside unpaired backticks is escaped like the rest.
+- **Invalid character codes:** a numeric character code that is not a character no longer stops `generate` or `validate`.
+
 ## [2.1.0] - 2026-12-20
 
 Two changes in approach. First, nothing passes unless it was checked: a schema the validator cannot compile is now an error that says so, where before the example under it passed unseen. Second, a real-world gate in CI generates docs from seven public API descriptions and requires every check to pass. Fixes from the v2.0.1 release check (521 cases on Galaxy, Box, Stripe and Cloudflare) are included, and the README now claims only what the tests prove.

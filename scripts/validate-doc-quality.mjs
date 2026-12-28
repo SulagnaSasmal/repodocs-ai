@@ -2,6 +2,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { assertPathsExist, displayPath, exitWithTargetError, parseTargets } from "./lib/cli-targets.mjs";
+import { characterFor } from "./lib/code-points.mjs";
 import { brokenTables, fencedCode, headingLikeParagraphs, headings, htmlNodes, indentedCode, lineOf, linkTargets, proseOnly, tables } from "./lib/markdown-doc.mjs";
 import { attrListProblems, browserUrl, hasElements, isScriptUrl, mdxProblems, remoteImages, schemeOf, unsafeHtml } from "./lib/html-safety.mjs";
 import { readText } from "./lib/text-file.mjs";
@@ -475,7 +476,7 @@ async function main() {
     // Markdown renderers differ on what makes a link: CommonMark refuses a
     // destination with a tab in it, Python-Markdown (MkDocs) may not. Anything
     // written as a link target counts, however a renderer reads it.
-    const decodeTarget = (target) => target.replace(/&#x([0-9a-f]+);?/gi, (match, hex) => String.fromCodePoint(parseInt(hex, 16))).replace(/&#(\d+);?/g, (match, decimal) => String.fromCodePoint(Number(decimal))).replace(/&colon;/gi, ":").replace(/[\t ]/g, "");
+    const decodeTarget = (target) => target.replace(/&#x([0-9a-f]+);?/gi, (match, hex) => characterFor(parseInt(hex, 16))).replace(/&#(\d+);?/g, (match, decimal) => characterFor(Number(decimal))).replace(/&colon;/gi, ":").replace(/[\t ]/g, "");
     const writtenTargets = [
       ...[...prose.matchAll(/(!?)\[(?:[^\]\\]|\\.)*\]\(\s*<?([^)>\s]*(?:[\t ][^)>\s]*)*)/g)].map((match) => ({ target: decodeTarget(match[2]), image: match[1] === "!" })),
       ...[...prose.matchAll(/^\s{0,3}\[[^\]]+\]:\s*<?(\S+)/gm)].map((match) => ({ target: decodeTarget(match[1]), image: false }))
