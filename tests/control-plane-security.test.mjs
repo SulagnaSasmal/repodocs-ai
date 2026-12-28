@@ -79,6 +79,15 @@ async function statusOf(url, options) {
   return response.status;
 }
 
+// The server counts requests in fixed one-minute windows. Near the end of a
+// window, wait for the next one, so a test's requests are all counted together.
+async function waitForRoomInRateWindow(neededMs = 5000) {
+  const remaining = 60000 - (Date.now() % 60000);
+  if (remaining < neededMs) {
+    await new Promise((resolve) => setTimeout(resolve, remaining + 50));
+  }
+}
+
 function stop(child) {
   if (child.exitCode !== null) {
     return Promise.resolve();
@@ -218,6 +227,7 @@ describe.skipIf(!redisAvailable)("control plane security", () => {
     });
 
     it("locks out an address after repeated wrong keys", async () => {
+      await waitForRoomInRateWindow();
       const statuses = [];
       for (let attempt = 0; attempt < 12; attempt += 1) {
         statuses.push(await statusOf(`${base}/jobs`, { headers: { "X-API-Key": `wrong-${attempt}` } }));
@@ -276,6 +286,7 @@ describe.skipIf(!redisAvailable)("control plane security", () => {
     it("counts the rate limit per client across instances, using the proxy's address when trusted", async () => {
       // A client address no other test uses, so the count starts at zero.
       const asClient = { ...asAdmin, "X-Forwarded-For": "198.51.100.7" };
+      await waitForRoomInRateWindow();
       const statuses = [];
       for (let attempt = 0; attempt < 35; attempt += 1) {
         statuses.push(await statusOf(`http://127.0.0.1:${first.port}/jobs`, { headers: asClient }));
@@ -372,6 +383,7 @@ describe.skipIf(!redisAvailable)("control plane security", () => {
     });
 
     it("keeps accepting a valid key during a lockout, and counts wrong keys sent to /auth/status", async () => {
+      await waitForRoomInRateWindow();
       for (let attempt = 0; attempt < 12; attempt += 1) {
         await statusOf(`${base}/auth/status`, { headers: { "X-API-Key": `wrong-${attempt}` } });
       }
