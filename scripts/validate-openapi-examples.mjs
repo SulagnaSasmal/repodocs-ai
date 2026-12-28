@@ -5,6 +5,7 @@ import * as yaml from "js-yaml";
 import { assertPathsExist, displayPath, exitWithTargetError, parseTargets } from "./lib/cli-targets.mjs";
 import { constraintProblem, expandShapes as expandSharedShapes, jsonType as sharedJsonType, primaryType, resolveSchema as resolveSharedSchema, valueProblems } from "./lib/schema-values.mjs";
 import { parse as parseShell } from "shell-quote";
+import { characterFor } from "./lib/code-points.mjs";
 import { countSections, fencedCode, inlineCode, inlineCodeSpans, proseOnly, sectionRange, sectionText as markdownSection, tables as markdownTables, withoutFencedCode } from "./lib/markdown-doc.mjs";
 import { readText } from "./lib/text-file.mjs";
 import { parseSpecText } from "./lib/spec-loader.mjs";
@@ -509,7 +510,7 @@ function ansiCQuoted(text) {
     const decoded = body.replace(/\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|.)/g, (escape, code) => {
       const simple = { n: "\n", t: "\t", r: "\r", a: "\x07", b: "\b", e: "\x1b", E: "\x1b", f: "\f", v: "\v", "\\": "\\", "'": "'", '"': '"', "?": "?" };
       if (code in simple) return simple[code];
-      if (/^[xuU]/.test(code)) return String.fromCodePoint(parseInt(code.slice(1), 16));
+      if (/^[xuU]/.test(code)) return characterFor(parseInt(code.slice(1), 16));
       if (/^[0-7]+$/.test(code)) return String.fromCharCode(parseInt(code, 8));
       return escape;
     });

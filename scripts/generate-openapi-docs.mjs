@@ -3,7 +3,9 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import * as yaml from "js-yaml";
 import { conformValue, exampleFor, includeProperty as includeForMode, primaryType, resolveSchema as resolveSharedSchema, valueProblems } from "./lib/schema-values.mjs";
+import { characterFor } from "./lib/code-points.mjs";
 import { splitByFences } from "./lib/markdown-blocks.mjs";
+import { htmlNodes, inlineCode, linkTargets } from "./lib/markdown-doc.mjs";
 import { defaultLintConfig, fixMarkdown, lintConfigFor } from "./lib/markdown-lint.mjs";
 import { parseSpecText } from "./lib/spec-loader.mjs";
 
@@ -29,22 +31,83 @@ function normalizeText(value, fallback = "") {
 function escapeUntrustedHtml(markdown) {
   const frontmatter = markdown.match(/^---\n[\s\S]*?\n---\n/)?.[0] || "";
   const body = markdown.slice(frontmatter.length);
+  // Code spans come from the Markdown parser. Backticks that are escaped,
+  // unequal in number or in different paragraphs do not make code, and the
+  // text between them renders as HTML.
+  const pieces = splitByFences(body);
+  const spans = pieces.every((piece) => piece.code || hasPairedBackticks(piece.text)) ? null : inlineCode(markdown);
+  let spanIndex = 0;
+  let pieceStart = frontmatter.length;
   // Fenced blocks, found line by line: a regular expression backtracks on a
   // long run of backticks in a spec description.
   const out = [];
-  for (const piece of splitByFences(body)) {
+  for (const piece of pieces) {
+    const pieceEnd = pieceStart + piece.text.length;
     if (piece.code) {
       // A fence copied from spec prose with no language gets "text" (MD040).
       out.push(piece.text.replace(/^(`{3,}|~{3,})[ \t]*\n/, "$1text\n"));
-      continue;
+    } else if (!spans) {
+      out.push(piece.text
+        .split(/(`[^`\n]*`)/)
+        .map((part, partIndex) => (partIndex % 2 === 1 ? part : escapeProse(part)))
+        .join("")
+        .replace(/\n{3,}/g, "\n\n"));
+    } else {
+      let prose = "";
+      let last = pieceStart;
+      while (spanIndex < spans.length && spans[spanIndex].start < pieceEnd) {
+        const span = spans[spanIndex];
+        spanIndex += 1;
+        if (span.start < last || span.end > pieceEnd) continue;
+        prose += escapeProse(markdown.slice(last, span.start)) + markdown.slice(span.start, span.end);
+        last = span.end;
+      }
+      prose += escapeProse(markdown.slice(last, pieceEnd));
+      out.push(prose.replace(/\n{3,}/g, "\n\n")); // removed comments can leave extra blank lines (MD012)
     }
-    out.push(piece.text
-      .split(/(`+[^`\n]*?`+)/)
-      .map((part, partIndex) => (partIndex % 2 === 1 ? part : escapeProse(part)))
-      .join("")
-      .replace(/\n{3,}/g, "\n\n")); // removed comments can leave extra blank lines (MD012)
+    pieceStart = pieceEnd;
   }
   return frontmatter + out.join("");
+}
+
+// Whether every line holds only single backticks in pairs, as almost all docs
+// do. The code spans are then plain to see, without parsing the doc.
+function hasPairedBackticks(text) {
+  return !/\\`|``/.test(text) && text.split("\n").every((line) => line.split("`").length % 2 === 1);
+}
+
+// Whether a doc has anything a parser could read as HTML or a script link: a
+// "<" that does not start a web address, an entity other than the two
+// escapeProse writes, or a script scheme. Parsing is slow, and few docs do.
+function mayHoldHtml(markdown) {
+  return /<(?!https?:\/\/[^\s<>]+>)/i.test(markdown) || /&(?!amp;|lt;)(?:#|[a-z][a-z0-9]*;)/i.test(markdown) || /(?:javascript|vbscript|data)\\?:/i.test(markdown);
+}
+
+// Escaping a tag, or a lint fix, can change which backticks pair up after it,
+// so the finished doc is parsed again until it holds no raw HTML and no link to
+// a script URL. The empty comment is the one fixMarkdown puts between two quotes.
+function escapeRemainingHtml(markdown) {
+  if (!mayHoldHtml(markdown)) return markdown;
+  let text = markdown;
+  for (let pass = 0; pass < 20; pass += 1) {
+    const edits = [
+      ...htmlNodes(text).filter((node) => node.value !== "<!-- -->").map((node) => ({ start: node.start, end: node.end, replace: (part) => part.replace(/</g, "&lt;") })),
+      ...linkTargets(text).filter((link) => isScriptUrl(link.url)).map((link) => {
+        const bracket = text.indexOf("[", link.start);
+        return { start: bracket, end: bracket + 1, replace: () => "\\[" };
+      })
+    ].filter((edit) => edit.start >= 0).sort((left, right) => left.start - right.start);
+    if (edits.length === 0) return text;
+    let next = "";
+    let last = 0;
+    for (const edit of edits) {
+      if (edit.start < last) continue;
+      next += text.slice(last, edit.start) + edit.replace(text.slice(edit.start, edit.end));
+      last = edit.end;
+    }
+    text = next + text.slice(last);
+  }
+  throw new Error("the text holds HTML that could not be made safe");
 }
 
 // A link target that would run script once a renderer decodes entities and
@@ -52,8 +115,8 @@ function escapeUntrustedHtml(markdown) {
 function isScriptUrl(target) {
   const decoded = String(target)
     .replace(/&amp;/gi, "&")
-    .replace(/&#x([0-9a-f]+);?/gi, (match, hex) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);?/g, (match, decimal) => String.fromCodePoint(Number(decimal)))
+    .replace(/&#x([0-9a-f]+);?/gi, (match, hex) => characterFor(parseInt(hex, 16)))
+    .replace(/&#(\d+);?/g, (match, decimal) => characterFor(Number(decimal)))
     .replace(/&colon;/gi, ":")
     .replace(/&tab;|&newline;/gi, "")
     .replace(/[\u0000-\u0020\u007f]+/g, "")
@@ -1757,7 +1820,7 @@ async function refuseSymlink(target) {
 function lintClean(filePath, content) {
   if (!filePath.endsWith(".md")) return content;
   const config = lintConfigFor(path.dirname(filePath))?.config || defaultLintConfig();
-  return fixMarkdown(content, config);
+  return escapeRemainingHtml(fixMarkdown(content, config));
 }
 
 async function writeOutput(filePath, rawContent) {
