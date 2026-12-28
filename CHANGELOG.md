@@ -4,7 +4,9 @@ This changelog tracks product-facing changes to RepoDocs AI.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.1.1] - 2026-12-28
+
+This release includes a security fix for generated docs. Upgrade if you generate docs from specs you did not write.
 
 ### Fixed
 
