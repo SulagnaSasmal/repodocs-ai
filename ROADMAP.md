@@ -4,7 +4,7 @@ Updated 20 December 2026. Current release: [v2.1.0](https://github.com/SulagnaSa
 
 ## Current product
 
-RepoDocs AI is a repo-native CLI for creating, generating and validating API documentation. The supported adopter path is `init` ? `generate` ? `validate`, with a generated GitHub Actions workflow. The CLI installs from GitHub; it is not published to the npm registry.
+RepoDocs AI is a repo-native CLI for creating, generating and validating API documentation. The supported adopter path is `init` → `generate` → `validate`, with a generated GitHub Actions workflow. The CLI installs from GitHub; it is not published to the npm registry.
 
 ### Delivered in the core
 
