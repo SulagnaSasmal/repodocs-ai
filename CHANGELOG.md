@@ -4,6 +4,15 @@ This changelog tracks product-facing changes to RepoDocs AI.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.0] - 2026-12-30
+
+### Changed
+
+- **Fewer warnings on generated docs:** `generate` adds a Performance Notes section only when the operation has an `x-performance-notes` field. OpenAPI has no standard field for this, so nearly every page used to carry an empty section marked `Needs SME input`. When you generate again, the empty section goes from pages nobody edited.
+- **Warnings counted by type:** when `validate` has a long list of warnings, it first shows how many there are of each type and how to clear the common ones.
+- A page without Performance Notes is no longer reported as missing a template section.
+- The installation guide explains the warnings to expect on a first draft, links a small public spec to start with, and says that PowerShell users need `.cmd` for every command.
+
 ## [2.2.0] - 2026-12-29
 
 `generate` and `init` no longer overwrite files you edited. If a script runs `generate` over existing docs, read the first item below before upgrading: the first run may stop and ask what to do.

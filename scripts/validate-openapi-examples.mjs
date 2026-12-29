@@ -10,6 +10,7 @@ import { countSections, fencedCode, inlineCode, inlineCodeSpans, proseOnly, sect
 import { readText } from "./lib/text-file.mjs";
 import { parseSpecText } from "./lib/spec-loader.mjs";
 import { schemaContradictions } from "./lib/schema-check.mjs";
+import { warningSummary } from "./lib/warning-summary.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -2369,7 +2370,7 @@ async function main() {
   const uniqueWarnings = [...new Set(warnings)];
   warnings.length = 0;
   warnings.push(...uniqueWarnings);
-  const warningReport = warnings.length > 0 ? `\nOpenAPI example warnings:\n\n${warnings.map((warning) => `- ${warning}`).join("\n")}\n` : "";
+  const warningReport = warnings.length > 0 ? `\nOpenAPI example warnings:\n\n${warningSummary(warnings)}${warnings.map((warning) => `- ${warning}`).join("\n")}\n` : "";
 
   if (errors.length > 0) {
     // One write, then let Node exit on its own, so no line is lost when the

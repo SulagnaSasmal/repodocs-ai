@@ -1695,6 +1695,9 @@ function buildEndpointDocument(spec, serviceName, owner, apiVersion, route, meth
       : fenced("json", responseExample);
   // Headings inside the spec's description must not become sections of the doc.
   const purpose = demoteHeadings(normalizeText(operation.description, summary));
+  // OpenAPI has no field for performance notes, so most specs have none.
+  const performanceNotes = normalizeText(operation["x-performance-notes"], "");
+  const performanceSection = performanceNotes ? `\n\n## Performance Notes\n\n${performanceNotes}` : "";
   const lifecycleSection = isDeprecated
     ? `
 
@@ -1748,11 +1751,7 @@ ${responseExample === null ? "" : statusLine}${exampleChangesNote(responseExampl
 
 ## Error Codes
 
-${buildErrorSection(spec, operation)}${callbacksSection(spec, operation)}
-
-## Performance Notes
-
-${normalizeText(operation["x-performance-notes"], "Needs SME input")}${lifecycleSection}
+${buildErrorSection(spec, operation)}${callbacksSection(spec, operation)}${performanceSection}${lifecycleSection}
 `.replace(/\u0000/g, "`")
   };
 }
