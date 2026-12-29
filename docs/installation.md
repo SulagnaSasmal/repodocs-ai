@@ -12,6 +12,8 @@ Install the `repodocs-ai` command, set up a docs repository, generate docs from 
 
 ## Install
 
+On Windows, use Command Prompt to copy the commands in this guide as written. In PowerShell, you may need to add `.cmd` to each one: see [If PowerShell Blocks the Command](#if-powershell-blocks-the-command).
+
 ```bash
 npm install -g github:SulagnaSasmal/repodocs-ai#v2.2.0
 repodocs-ai --version
@@ -21,11 +23,14 @@ To run a command once without installing, use `npx --yes github:SulagnaSasmal/re
 
 ### If PowerShell Blocks the Command
 
-With the default security setting on Windows, PowerShell stops `npm` and `repodocs-ai` with "running scripts is disabled on this system". Use Command Prompt, or add `.cmd` to the command name:
+With the default security setting on Windows, PowerShell stops `npm` and `repodocs-ai` with "running scripts is disabled on this system". Use Command Prompt, where every command works as written.
+
+To stay in PowerShell, type `npm.cmd`, `npx.cmd` and `repodocs-ai.cmd` in place of `npm`, `npx` and `repodocs-ai`. Do this for every command in this guide, and for the commands the tool prints. For example:
 
 ```powershell
 npm.cmd install -g github:SulagnaSasmal/repodocs-ai#v2.2.0
 repodocs-ai.cmd --version
+repodocs-ai.cmd init demo-docs --with-examples
 ```
 
 ## Try the Example First
