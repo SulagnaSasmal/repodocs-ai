@@ -6,6 +6,7 @@ import { characterFor } from "./lib/code-points.mjs";
 import { brokenTables, fencedCode, headingLikeParagraphs, headings, htmlNodes, indentedCode, lineOf, linkTargets, proseOnly, tables } from "./lib/markdown-doc.mjs";
 import { attrListProblems, browserUrl, hasElements, isScriptUrl, mdxProblems, remoteImages, schemeOf, unsafeHtml } from "./lib/html-safety.mjs";
 import { readText } from "./lib/text-file.mjs";
+import { warningSummary } from "./lib/warning-summary.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -539,7 +540,8 @@ async function main() {
       .sort((left, right) => right.overlap - left.overlap)[0]?.candidate;
     if (templateHeadings && !/^description:\s*"Generated /m.test(content)) {
       const headings = docHeadings;
-      const missing = templateHeadings.filter((heading) => !headings.has(heading));
+      // generate leaves Performance Notes out when the spec has none.
+      const missing = templateHeadings.filter((heading) => !headings.has(heading) && heading !== "Performance Notes");
       // Only a doc that follows the template for at least half its sections
       // was written from it; any other doc with the same component is a
       // different kind of page.
@@ -596,7 +598,7 @@ async function main() {
       report += `Documentation quality validation failed:\n\n${errors.map((error) => `- ${error}`).join("\n")}\n`;
     }
     if (warnings.length > 0) {
-      report += `\nDocumentation quality warnings:\n\n${warnings.map((warning) => `- ${warning}`).join("\n")}\n`;
+      report += `\nDocumentation quality warnings:\n\n${warningSummary(warnings)}${warnings.map((warning) => `- ${warning}`).join("\n")}\n`;
     }
     process.stderr.write(report);
     process.exitCode = 1;
@@ -604,7 +606,7 @@ async function main() {
   }
 
   if (warnings.length > 0) {
-    process.stderr.write(`\nDocumentation quality warnings:\n\n${warnings.map((warning) => `- ${warning}`).join("\n")}\n`);
+    process.stderr.write(`\nDocumentation quality warnings:\n\n${warningSummary(warnings)}${warnings.map((warning) => `- ${warning}`).join("\n")}\n`);
   }
 
   const checksRun = "placeholders, leftover template text, required sections, examples, suspicious status codes, SME labels, placeholder example values, owners, unsafe HTML, broken Markdown";

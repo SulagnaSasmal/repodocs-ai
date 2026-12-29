@@ -4,7 +4,7 @@
 
 | Version | Supported |
 |---------|-----------|
-| 2.2.x   | Yes       |
+| 2.3.x   | Yes       |
 | < 2.1   | No        |
 
 ## Reporting a Vulnerability
@@ -82,7 +82,7 @@ If you deploy the RepoDocs AI hosted control plane:
 - Every GitHub Action in this repository, and in the workflow `init` writes for adopters, is pinned to a full commit SHA, with the version in a comment. Dependabot updates both.
 - Workflow tokens are read-only.
 - Dependabot watches the root package, the website and the actions. `npm audit` reports no advisories in the root package; the website's open ones are listed in `website/DEPENDENCIES.md`. An install of the CLI reports one low-severity advisory, for `katex` (GHSA-238p-pmpm-9mq7), which `markdownlint` brings in for its math syntax support. RepoDocs AI does not render math with it. The override in this repository does not reach other installs, so the advisory stays until `markdownlint` takes a patched version.
-- Releases are installed from Git tags (`#v2.2.0`). Immutable releases are enabled on the repository, so a published release tag cannot be moved. Teams that want certainty regardless can pin a commit SHA instead of a tag.
+- Releases are installed from Git tags (`#v2.3.0`). Immutable releases are enabled on the repository, so a published release tag cannot be moved. Teams that want certainty regardless can pin a commit SHA instead of a tag.
 
 ## Generated Documentation
 

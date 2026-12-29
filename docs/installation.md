@@ -15,11 +15,11 @@ Install the `repodocs-ai` command, set up a docs repository, generate docs from 
 On Windows, use Command Prompt to copy the commands in this guide as written. In PowerShell, you may need to add `.cmd` to each one: see [If PowerShell Blocks the Command](#if-powershell-blocks-the-command).
 
 ```bash
-npm install -g github:SulagnaSasmal/repodocs-ai#v2.2.0
+npm install -g github:SulagnaSasmal/repodocs-ai#v2.3.0
 repodocs-ai --version
 ```
 
-To run a command once without installing, use `npx --yes github:SulagnaSasmal/repodocs-ai#v2.2.0 <command>`. Run `repodocs-ai help` for every command. Paths resolve from the folder you run the command in.
+To run a command once without installing, use `npx --yes github:SulagnaSasmal/repodocs-ai#v2.3.0 <command>`. Run `repodocs-ai help` for every command. Paths resolve from the folder you run the command in.
 
 ### If PowerShell Blocks the Command
 
@@ -28,7 +28,7 @@ With the default security setting on Windows, PowerShell stops `npm` and `repodo
 To stay in PowerShell, type `npm.cmd`, `npx.cmd` and `repodocs-ai.cmd` in place of `npm`, `npx` and `repodocs-ai`. Do this for every command in this guide, and for the commands the tool prints. For example:
 
 ```powershell
-npm.cmd install -g github:SulagnaSasmal/repodocs-ai#v2.2.0
+npm.cmd install -g github:SulagnaSasmal/repodocs-ai#v2.3.0
 repodocs-ai.cmd --version
 repodocs-ai.cmd init demo-docs --with-examples
 ```
@@ -44,6 +44,8 @@ repodocs-ai validate demo-docs/generated --specs demo-docs/examples/payments-api
 ```
 
 All five checks should pass. `--specs` names the folder that holds the spec, which here is the example's own folder.
+
+To try a real spec next, start with a small one. The [Petstore example](https://raw.githubusercontent.com/OAI/learn.openapis.org/main/examples/v3.0/petstore-expanded.yaml) from the OpenAPI Initiative has four endpoints. Save it as `company-docs/openapi/petstore.yaml` once you have set up `company-docs` in the next step.
 
 ## Set Up a Docs Repository
 
@@ -94,6 +96,19 @@ repodocs-ai validate company-docs/generated --specs company-docs/openapi
 
 Each check reports PASS, WARN, FAIL or SKIP and names the folder it checked. The command exits with a non-zero code when a check fails. A skipped check, for example because you left out `--specs`, does not fail the run unless you add `--strict`. Add `company-docs/docs` once you have hand-written docs.
 
+### Expect Warnings on a First Draft
+
+Warnings do not fail the run. They list what to finish before you publish, and most come from details the spec leaves out. A large spec can give thousands: GitHub's REST API, with over 1,200 endpoints, gives more than 2,000. For a long list, `validate` first shows how many there are of each type.
+
+| Warning | What to do |
+| --- | --- |
+| Request URL with a placeholder such as `{id}` | Add an `example` for the parameter to the spec |
+| Example with the placeholder `"value"` | Add an `example` for the field to the spec |
+| `Needs SME input` | Ask an expert to write the missing text, in the spec or on the page |
+| Response example without a required field | Correct the example in the spec |
+
+Fix the spec where you can, then generate again: one example there can clear warnings on many pages. With a large spec, publish the pages you have reviewed and keep the rest as drafts.
+
 ## Write Docs by Hand
 
 1. Copy a template from `templates/` into `company-docs/docs/`.
@@ -102,7 +117,7 @@ Each check reports PASS, WARN, FAIL or SKIP and names the folder it checked. The
 
 ## Turn On CI
 
-Push `company-docs` to GitHub. The workflow in `.github/workflows/docs-validate.yml` runs on every pull request and on every push to `main`. It validates `generated/` and `docs/` against `openapi/`, with the same RepoDocs AI version that created the repository. It fails until there is at least one Markdown doc to check. To pin an exact commit instead of a release tag, replace `#v2.2.0` (or whichever version) in the workflow's `npx` line with the commit SHA.
+Push `company-docs` to GitHub. The workflow in `.github/workflows/docs-validate.yml` runs on every pull request and on every push to `main`. It validates `generated/` and `docs/` against `openapi/`, with the same RepoDocs AI version that created the repository. It fails until there is at least one Markdown doc to check. To pin an exact commit instead of a release tag, replace `#v2.3.0` (or whichever version) in the workflow's `npx` line with the commit SHA.
 
 ## Work on RepoDocs AI Itself
 
