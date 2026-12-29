@@ -89,7 +89,8 @@ async function waitForRoomInRateWindow(neededMs = 5000) {
 }
 
 function stop(child) {
-  if (child.exitCode !== null) {
+  // A child ended by a signal has a signalCode and no exitCode.
+  if (child.exitCode !== null || child.signalCode !== null) {
     return Promise.resolve();
   }
   return new Promise((resolve) => {
