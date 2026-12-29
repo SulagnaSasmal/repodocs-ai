@@ -57,6 +57,10 @@ for (const docPath of targets.docPaths) {
   }
 }
 
+if (checked === 0 && errors.length === 0 && warnings.length === 0) {
+  console.error(`No Markdown files found in ${targets.docPaths.map((docPath) => path.relative(process.cwd(), docPath) || ".").join(", ")}. Nothing was checked, so no result is reported.`);
+  process.exit(1);
+}
 if (errors.length > 0) {
   console.error("Markdown style check failed (the CI lint step would fail the same way):\n");
   errors.forEach((error) => console.error(`- ${error}`));

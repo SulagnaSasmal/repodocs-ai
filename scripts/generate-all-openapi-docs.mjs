@@ -62,7 +62,7 @@ async function main() {
 
     await execFileAsync(
       process.execPath,
-      [path.join(repoRoot, "scripts", "generate-openapi-docs.mjs"), relativeInput, relativeOutput],
+      [path.join(repoRoot, "scripts", "generate-openapi-docs.mjs"), relativeInput, relativeOutput, "--force"],
       { cwd: repoRoot }
     );
 

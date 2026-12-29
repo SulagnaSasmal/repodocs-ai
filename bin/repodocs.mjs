@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // RepoDocs AI command-line interface.
 //
-//   repodocs-ai init <dir> [--with-examples]        set up a new docs repository
-//   repodocs-ai generate <spec> [output-dir] [--owner <team>]       draft endpoint docs from an OpenAPI spec
+//   repodocs-ai init <dir> [--with-examples] [--force]        set up a new docs repository
+//   repodocs-ai generate <spec> [output-dir] [--owner <team>] [--keep-edited | --force]       draft endpoint docs from an OpenAPI spec
 //   repodocs-ai validate <docs...> [--specs <dir>] [--strict]       run every content check on your docs
 //
 // Paths resolve from the directory you run the command in.
@@ -24,8 +24,8 @@ function printHelp() {
   console.log(`RepoDocs AI ${version}
 
 Usage:
-  repodocs-ai init <dir> [--with-examples]
-  repodocs-ai generate <spec> [output-dir] [--owner <team>]
+  repodocs-ai init <dir> [--with-examples] [--force]
+  repodocs-ai generate <spec> [output-dir] [--owner <team>] [--keep-edited | --force]
   repodocs-ai validate <docs-folder...> [--specs <specs-folder>] [--strict]
 
 Commands:
@@ -39,6 +39,8 @@ Example:
 Options:
   --with-examples   init: also copy the payments example set
   --owner <team>    generate: set the owner field in the frontmatter (default: unassigned)
+  --keep-edited     generate: update the other pages and leave edited ones as they are
+  --force           generate, init: replace edited files too; the edits are lost
   --specs <folder>  validate: compare docs with the OpenAPI specs in this folder
   --strict          validate: fail when a check is skipped
 

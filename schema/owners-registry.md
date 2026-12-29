@@ -22,9 +22,9 @@ for keeping a document current. Using values from this registry ensures
 consistent analytics grouping and prevents fragmented ownership data in
 coverage reports.
 
-Using `payments-eng`, `Payments Eng`, and `payments_eng` all pass frontmatter
-validation but produce three distinct buckets in the analytics report. This
-registry is the canonical source of truth for ownership identifiers.
+Write an identifier in lowercase with hyphens, such as `payments-eng`.
+Validation rejects `Payments Eng` and `payments_eng`, and warns about an owner
+that is not in this registry.
 
 ## Registered Owners
 
