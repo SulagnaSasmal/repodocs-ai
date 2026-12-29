@@ -137,7 +137,7 @@ repodocs-ai init company-docs
 
 Or run any command once without installing, with `npx --yes github:SulagnaSasmal/repodocs-ai#v2.2.0 <command>`. Paths resolve from the folder you run the command in. Run `repodocs-ai help` for every command.
 
-If PowerShell says "running scripts is disabled on this system", use Command Prompt, or type `npm.cmd` and `repodocs-ai.cmd` instead.
+If PowerShell says "running scripts is disabled on this system", use Command Prompt, where the Quick Start commands work as written. To stay in PowerShell, type `npm.cmd`, `npx.cmd` and `repodocs-ai.cmd` in place of `npm`, `npx` and `repodocs-ai` in every command.
 
 `init` copies the templates, prompts, diagrams, schema and review checklists, and writes a CI workflow, a CODEOWNERS file to fill in, and a starter README. It does not run `git init` or create the GitHub repository for you. Add `--with-examples` to include the payments example set.
 
