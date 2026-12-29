@@ -8,6 +8,7 @@ import { splitByFences } from "./lib/markdown-blocks.mjs";
 import { htmlNodes, inlineCode, linkTargets } from "./lib/markdown-doc.mjs";
 import { defaultLintConfig, fixMarkdown, lintConfigFor } from "./lib/markdown-lint.mjs";
 import { parseSpecText } from "./lib/spec-loader.mjs";
+import { fileState, fingerprint, listFiles, readRecord, recordText, toPosix } from "./lib/written-files.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1823,8 +1824,7 @@ function lintClean(filePath, content) {
   return escapeRemainingHtml(fixMarkdown(content, config));
 }
 
-async function writeOutput(filePath, rawContent) {
-  const content = lintClean(filePath, rawContent);
+async function writeOutput(filePath, content) {
   await refuseSymlink(filePath);
   const { O_WRONLY, O_CREAT, O_TRUNC, O_NOFOLLOW = 0 } = (await import("node:fs")).constants;
   const handle = await fs.open(filePath, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0o644);
@@ -1835,12 +1835,71 @@ async function writeOutput(filePath, rawContent) {
   }
 }
 
+const RECORD_FILE = ".repodocs-generated";
+
+// Writes the docs, but never over a page somebody edited unless told to.
+// Everything is compared before anything is written.
+async function writeDocs(outputDirectory, outputs, { force, keepEdited, show }) {
+  const recordPath = path.join(outputDirectory, RECORD_FILE);
+  await refuseSymlink(recordPath);
+  const record = await readRecord(recordPath);
+  const pages = [];
+  for (const [filePath, rawContent] of outputs) {
+    await refuseSymlink(filePath);
+    const content = lintClean(filePath, rawContent);
+    const name = toPosix(path.relative(outputDirectory, filePath));
+    pages.push({ filePath, name, content, state: await fileState(filePath, name, content, record) });
+  }
+
+  const edited = pages.filter((page) => page.state === "edited");
+  const editedList = listFiles(edited.map((page) => show(page.filePath)));
+  if (edited.length > 0 && !force && !keepEdited) {
+    throw new Error(`Not replacing ${edited.length} page(s) that were edited, or that generate has no record of writing:
+${editedList}
+
+No files were changed. Run the command again with one of these:
+  --keep-edited   update the other pages and leave these as they are
+  --force         replace these too; the edits are lost
+To compare first, generate into a different folder.`);
+  }
+
+  for (const page of pages) {
+    if (page.state === "edited" && !force) continue;
+    await writeOutput(page.filePath, page.content);
+    record.set(page.name, fingerprint(page.content));
+  }
+
+  // Pages from an earlier run whose endpoint this spec does not have.
+  const current = new Set(pages.map((page) => page.name));
+  const leftOver = [];
+  for (const name of record.keys()) {
+    if (current.has(name)) continue;
+    const exists = await fs.access(path.join(outputDirectory, name)).then(() => true, () => false);
+    if (exists) leftOver.push(name);
+    else record.delete(name);
+  }
+  await writeOutput(recordPath, recordText(record));
+
+  if (edited.length > 0 && !force) {
+    console.warn(`Left ${edited.length} edited page(s) as they are; run validate to compare them with the spec:\n${editedList}`);
+  }
+  if (leftOver.length > 0) {
+    console.warn(`${leftOver.length} page(s) from an earlier run have no endpoint in this spec. Delete any you no longer need:\n${listFiles(leftOver.map((name) => show(path.join(outputDirectory, name))))}`);
+  }
+}
+
 async function main() {
   const args = process.argv.slice(2);
   const positional = args.filter((arg, index) => !arg.startsWith("--") && args[index - 1] !== "--owner");
   const inputArg = positional[0];
   if (!inputArg) {
-    console.error("Usage: repodocs-ai generate <path-to-openapi-file> [output-directory] [--owner <team>]");
+    console.error("Usage: repodocs-ai generate <path-to-openapi-file> [output-directory] [--owner <team>] [--keep-edited | --force]");
+    process.exit(1);
+  }
+  const force = args.includes("--force");
+  const keepEdited = args.includes("--keep-edited");
+  if (force && keepEdited) {
+    console.error("Use --keep-edited or --force, not both.");
     process.exit(1);
   }
 
@@ -1857,7 +1916,8 @@ async function main() {
     console.error("Paths are resolved from the current directory.");
     console.error("Check the path. To try the bundled example spec, run:");
     console.error("  repodocs-ai init company-docs --with-examples");
-    console.error("  repodocs-ai generate company-docs/examples/payments-api/payments-openapi.yaml company-docs/generated/payments-api");
+    console.error("  repodocs-ai generate company-docs/examples/payments-api/payments-openapi.yaml company-docs/generated/payments-api --owner payments-eng");
+    console.error("  repodocs-ai validate company-docs/generated/payments-api --specs company-docs/examples/payments-api");
     process.exit(1);
   }
   const spec = await parseSpec(inputPath);
@@ -1924,17 +1984,17 @@ async function main() {
     console.warn(`${path.basename(inputPath)} defines ${webhooks.length} webhook(s) (${webhooks.slice(0, 5).join(", ")}${webhooks.length > 5 ? ", ..." : ""}); generate documents paths only, so they have no docs.`);
   }
   await ensureDirectory(endpointsDirectory);
-  for (const [filePath, content] of outputs) {
-    await writeOutput(filePath, content);
-  }
-
-  const shownOutput = path.relative(baseDirectory, outputDirectory);
-  console.log(`Generated API documentation in ${(shownOutput.startsWith("..") || path.isAbsolute(shownOutput) ? outputDirectory : shownOutput || ".").replace(/\\/g, "/")}`);
+  const show = (target) => {
+    const relative = path.relative(baseDirectory, target);
+    return (relative.startsWith("..") || path.isAbsolute(relative) ? target : relative || ".").replace(/\\/g, "/");
+  };
+  await writeDocs(outputDirectory, outputs, { force, keepEdited, show });
+  console.log(`Generated API documentation in ${show(outputDirectory)}`);
 }
 
 main().catch((error) => {
   // A plain message for problems the user can fix; a stack only for bugs.
-  const expected = /^(Could not read|Could not document|.* is a symbolic link)/.test(String(error?.message || ""));
+  const expected = /^(Could not read|Could not document|Not replacing|.* is a symbolic link)/.test(String(error?.message || ""));
   console.error(expected ? error.message : error);
   process.exit(1);
 });

@@ -2307,7 +2307,7 @@ async function main() {
     );
 
     if (!match) {
-      errors.push(`${relativePath}: no OpenAPI operation found for ${operationRef.method} ${operationRef.url}`);
+      errors.push(`${relativePath}: no OpenAPI operation found for ${operationRef.method} ${operationRef.url}; if the endpoint was removed from the spec, delete this page`);
       continue;
     }
 

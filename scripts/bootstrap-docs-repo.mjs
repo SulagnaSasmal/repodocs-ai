@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { fileState, fingerprint, listFiles, readRecord, recordText } from "./lib/written-files.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -83,7 +84,7 @@ jobs:
 }
 
 function printUsage() {
-  console.log("Usage: repodocs-ai init <target-directory> [--with-examples]");
+  console.log("Usage: repodocs-ai init <target-directory> [--with-examples] [--force]");
   console.log("Example: repodocs-ai init company-docs");
   console.log("         repodocs-ai init company-docs --with-examples");
 }
@@ -105,20 +106,28 @@ async function pathExists(targetPath) {
   }
 }
 
-async function copyAssetDirectory(sourceName, targetRoot) {
-  const sourcePath = path.join(repoRoot, sourceName);
-  const destinationPath = path.join(targetRoot, sourceName);
-  await fs.cp(sourcePath, destinationPath, { recursive: true, force: true });
+async function filesIn(sourceName) {
+  const entries = await fs.readdir(path.join(repoRoot, sourceName), { withFileTypes: true, recursive: true });
+  return entries
+    .filter((entry) => entry.isFile())
+    .map((entry) => toPosix(path.relative(repoRoot, path.join(entry.parentPath, entry.name))));
 }
 
-async function copyGithubGovernanceFiles(targetRoot) {
-  const githubDir = path.join(targetRoot, ".github");
-  await ensureDirectory(githubDir);
-  for (const relPath of githubGovernanceFiles) {
-    const sourcePath = path.join(repoRoot, relPath);
-    const destPath = path.join(targetRoot, relPath);
-    await fs.copyFile(sourcePath, destPath);
+// Copies the files, leaving alone any the user edited. Returns the ones left.
+async function copyFiles(names, targetRoot, record, force) {
+  const kept = [];
+  for (const name of names) {
+    const content = await fs.readFile(path.join(repoRoot, name));
+    const destPath = path.join(targetRoot, name);
+    if ((await fileState(destPath, name, content, record)) === "edited" && !force) {
+      kept.push(name);
+      continue;
+    }
+    await ensureDirectory(path.dirname(destPath));
+    await fs.writeFile(destPath, content);
+    record.set(name, fingerprint(content));
   }
+  return kept;
 }
 
 async function readPackageVersion() {
@@ -171,7 +180,7 @@ async function writeTemplateVersionFile(targetRoot) {
 }
 
 function buildStarterReadme(targetName, version) {
-  return `# ${targetName}\n\nThis repository was bootstrapped from RepoDocs AI.\n\n## Start Here\n\n1. Open templates/api/ for API documentation.\n2. Open templates/features/ for feature documentation.\n3. Open templates/governance/ for review and QA guidance.\n4. Use prompts/ with the templates to draft and review content.\n\n## Folders\n\n- openapi/: your OpenAPI specs\n- generated/: docs generated from those specs\n- docs/: docs you write by hand from the templates\n\n## Validate Before Publishing\n\nFrom this folder, run:\n\n    npx --yes github:SulagnaSasmal/repodocs-ai#v${version} validate generated --specs openapi\n\nAdd docs to that command once you have hand-written docs.\nThe same checks run in CI through .github/workflows/docs-validate.yml on every pull request.\nThe checklists in validation/ cover what the automated checks cannot, such as accuracy against the product.\n`;
+  return `# ${targetName}\n\nThis repository was bootstrapped from RepoDocs AI.\n\n## Start Here\n\n1. Add your team to schema/owners-registry.md.\n2. Put your OpenAPI spec in openapi/ and generate docs from it, as shown below.\n3. For docs you write by hand, copy a template from templates/ into docs/.\n4. Use prompts/ with the templates to draft and review content.\n\n## Generate Docs From Your Spec\n\nFrom this folder, run:\n\n    npx --yes github:SulagnaSasmal/repodocs-ai#v${version} generate openapi/my-api.yaml generated --owner your-team\n\nReplace my-api.yaml and your-team with your own. Then fill in the parts marked "Needs SME input".\nWhen the spec changes, run it again with --keep-edited to update the other pages and leave the ones you edited as they are.\n\n## Folders\n\n- openapi/: your OpenAPI specs\n- generated/: docs generated from those specs\n- docs/: docs you write by hand from the templates\n\n## Validate Before Publishing\n\nFrom this folder, run:\n\n    npx --yes github:SulagnaSasmal/repodocs-ai#v${version} validate generated --specs openapi\n\nAdd docs to that command once you have hand-written docs.\nThe same checks run in CI through .github/workflows/docs-validate.yml on every pull request.\nThe checklists in validation/ cover what the automated checks cannot, such as accuracy against the product.\n`;
 }
 
 async function writeStarterReadme(targetRoot) {
@@ -189,6 +198,7 @@ async function main() {
   const args = process.argv.slice(2);
   const targetArgument = args.find((a) => !a.startsWith("--"));
   const withExamples = args.includes("--with-examples");
+  const force = args.includes("--force");
 
   if (!targetArgument) {
     printUsage();
@@ -209,18 +219,19 @@ async function main() {
     }
   }
 
-  for (const asset of assetsToCopy) {
-    await copyAssetDirectory(asset, targetRoot);
+  const recordPath = path.join(targetRoot, ".repodocs-files");
+  const record = await readRecord(recordPath);
+  const names = [...githubGovernanceFiles];
+  for (const asset of withExamples ? [...assetsToCopy, "examples"] : assetsToCopy) {
+    names.push(...(await filesIn(asset)));
   }
+  const kept = await copyFiles(names, targetRoot, record, force);
+  await fs.writeFile(recordPath, recordText(record), "utf8");
 
-  if (withExamples) {
-    await copyAssetDirectory("examples", targetRoot);
-  }
-
-  await copyGithubGovernanceFiles(targetRoot);
   const githubFilesWritten = await writeAdopterGithubFiles(targetRoot);
   const lintFilesCopied = await copyLintConfig(targetRoot);
-  const templateVersion = await writeTemplateVersionFile(targetRoot);
+  // A kept file with no record may be an older template, so the version stays.
+  const templateVersion = kept.every((name) => record.has(name)) && (await writeTemplateVersionFile(targetRoot));
   const createdReadme = await writeStarterReadme(targetRoot);
   const shownTarget = path.relative(baseDirectory, targetRoot);
   const relativeTarget = toPosix(shownTarget.startsWith("..") || path.isAbsolute(shownTarget) ? targetRoot : shownTarget || ".");
@@ -244,16 +255,23 @@ async function main() {
   if (createdReadme) {
     console.log("Created starter README.md");
   }
+  if (kept.length > 0) {
+    console.log(`Left ${kept.length} file(s) as they are, because they were edited or init has no record of writing them:\n${listFiles(kept)}\nTo replace them with the originals, run init again with --force.`);
+  }
   console.log("Next steps:");
   console.log("1. Replace the example rules in .github/CODEOWNERS with your own GitHub users or teams");
   console.log("2. Start with templates/api/, templates/features/, and templates/governance/");
   console.log("3. Use prompts/ to draft and review content");
   if (!withExamples) {
     console.log("   Tip: rerun with --with-examples to also copy the payments API example set");
+  } else {
+    console.log("   No spec yet? Try the payments example:");
+    console.log(`   repodocs-ai generate ${relativeTarget}/examples/payments-api/payments-openapi.yaml ${relativeTarget}/generated/payments-api --owner payments-eng`);
+    console.log(`   repodocs-ai validate ${relativeTarget}/generated/payments-api --specs ${relativeTarget}/examples/payments-api`);
   }
   console.log(`4. Put your OpenAPI spec in ${relativeTarget}/openapi/ and generate docs:`);
   console.log(`   repodocs-ai generate ${relativeTarget}/openapi/<spec>.yaml ${relativeTarget}/generated --owner <your-team>`);
-  console.log("   (--owner fills the owner field; add the same name to schema/owners-registry.md so validate knows it)");
+  console.log("   (--owner fills the owner field; use lowercase and hyphens, and add the same name to schema/owners-registry.md)");
   console.log(`5. Validate: repodocs-ai validate ${relativeTarget}/generated --specs ${relativeTarget}/openapi`);
   console.log("   CI runs the same checks through .github/workflows/docs-validate.yml once you push to GitHub");
 }

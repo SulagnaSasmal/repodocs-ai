@@ -131,11 +131,13 @@ Install the `repodocs-ai` command, set up a docs repository, generate docs from 
 > Requires Node.js 22.12 or later. Check with `node --version`.
 
 ```bash
-npm install -g github:SulagnaSasmal/repodocs-ai#v2.1.1
+npm install -g github:SulagnaSasmal/repodocs-ai#v2.2.0
 repodocs-ai init company-docs
 ```
 
-Or run any command once without installing, with `npx --yes github:SulagnaSasmal/repodocs-ai#v2.1.1 <command>`. Paths resolve from the folder you run the command in. Run `repodocs-ai help` for every command.
+Or run any command once without installing, with `npx --yes github:SulagnaSasmal/repodocs-ai#v2.2.0 <command>`. Paths resolve from the folder you run the command in. Run `repodocs-ai help` for every command.
+
+If PowerShell says "running scripts is disabled on this system", use Command Prompt, or type `npm.cmd` and `repodocs-ai.cmd` instead.
 
 `init` copies the templates, prompts, diagrams, schema and review checklists, and writes a CI workflow, a CODEOWNERS file to fill in, and a starter README. It does not run `git init` or create the GitHub repository for you. Add `--with-examples` to include the payments example set.
 
@@ -149,7 +151,15 @@ repodocs-ai generate company-docs/openapi/my-api.yaml company-docs/generated --o
 
 `--owner` sets the `owner` field in the frontmatter; without it the owner is `unassigned`, which the quality check flags. `init` creates empty `openapi/`, `generated/` and `docs/` folders for this layout.
 
-No spec yet? Run `repodocs-ai init company-docs --with-examples` and use `company-docs/examples/payments-api/payments-openapi.yaml`.
+Generated pages are yours to edit. When you run `generate` again, pages nobody edited are updated. If a page was edited, the command stops, changes nothing and lists it. Add `--keep-edited` to update the other pages and leave the edited ones as they are, or `--force` to replace them all. Commit the `.repodocs-generated` file it writes: that is how it tells edited pages from untouched ones.
+
+No spec yet? Try the payments example:
+
+```bash
+repodocs-ai init demo-docs --with-examples
+repodocs-ai generate demo-docs/examples/payments-api/payments-openapi.yaml demo-docs/generated --owner payments-eng
+repodocs-ai validate demo-docs/generated --specs demo-docs/examples/payments-api
+```
 
 The output folder contains:
 

@@ -328,7 +328,7 @@ async function main() {
   const execution = { generated_docs: null, openapi_validation: null, quality_validation: null };
 
   if (workflow.mode === "api-generation") {
-    execution.generated_docs = await runNodeScript(path.join(repoRoot, "scripts", "generate-openapi-docs.mjs"), [inputArg, generatedDirectory]);
+    execution.generated_docs = await runNodeScript(path.join(repoRoot, "scripts", "generate-openapi-docs.mjs"), [inputArg, generatedDirectory, "--force"]);
     execution.openapi_validation = await runNodeScript(path.join(repoRoot, "scripts", "validate-openapi-examples.mjs"), []);
     execution.quality_validation = await runNodeScript(path.join(repoRoot, "scripts", "validate-doc-quality.mjs"), []);
   }
