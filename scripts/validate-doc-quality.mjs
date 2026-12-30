@@ -263,6 +263,13 @@ async function loadTemplateText() {
   return { instructionLines, descriptions, headingsByComponent };
 }
 
+// One warning for a problem shared by several pages.
+function onPages(problem, pages, advice) {
+  if (pages.length === 1) return `${pages[0]}: ${problem}. ${advice}`;
+  const more = pages.length > 5 ? ` and ${pages.length - 5} more` : "";
+  return `${problem}, on ${pages.length} pages: ${pages.slice(0, 5).join(", ")}${more}. ${advice}`;
+}
+
 // The owners listed in the nearest schema/owners-registry.md above a doc.
 const registryCache = new Map();
 async function ownersRegistryFor(filePath) {
@@ -333,6 +340,9 @@ async function main() {
   const errors = [];
   const warnings = [];
   let ownersUnchecked = false;
+  // Owner problems, grouped: one missed step can affect every page.
+  const unlistedOwners = new Map();
+  const unassignedPages = [];
 
   const templateText = targets.userMode ? await loadTemplateText() : { instructionLines: new Set(), descriptions: new Set(), headingsByComponent: new Map() };
 
@@ -451,7 +461,9 @@ async function main() {
         ownersUnchecked = true;
       }
       if (registry && registry.owners.size > 0 && !registry.owners.has(owner)) {
-        warnings.push(`${relativePath}: owner '${owner}' is not listed in ${displayPath(registry.path, displayRoot)}`);
+        const problem = `owner '${owner}' is not listed in ${displayPath(registry.path, displayRoot)}`;
+        if (!unlistedOwners.has(problem)) unlistedOwners.set(problem, []);
+        unlistedOwners.get(problem).push(relativePath);
       }
     }
 
@@ -554,7 +566,7 @@ async function main() {
 
     // Generated frontmatter default: nobody owns this doc yet.
     if (/^owner:\s*"?unassigned"?\s*$/m.test(content)) {
-      warnings.push(`${relativePath}: owner is 'unassigned'. Set it with --owner when generating, or edit the frontmatter`);
+      unassignedPages.push(relativePath);
     }
 
     // Generated placeholder values: the spec gave no example for these fields.
@@ -585,6 +597,13 @@ async function main() {
       );
     }
   }
+
+  // First in the list, since one change can clear them for many pages.
+  const ownerWarnings = [...unlistedOwners].map(([problem, pages]) => onPages(problem, pages, "Add it there, or correct the owner in the frontmatter"));
+  if (unassignedPages.length > 0) {
+    ownerWarnings.push(onPages("owner is 'unassigned'", unassignedPages, "Set it with --owner when generating, or edit the frontmatter"));
+  }
+  warnings.unshift(...ownerWarnings);
 
   if (ownersUnchecked) {
     warnings.push("owners were not checked: no schema/owners-registry.md was found above the docs. Add one to check owner names");
