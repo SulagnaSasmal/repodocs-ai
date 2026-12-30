@@ -4,6 +4,12 @@ This changelog tracks product-facing changes to RepoDocs AI.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 This project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [2.3.1] - 2026-12-30
+
+### Changed
+
+- **Owner warnings are grouped:** `validate` reports an owner missing from the owners registry once, with the number of pages and the file to edit, instead of once for every page. Pages with no owner are grouped the same way. These warnings come first in the list.
+
 ## [2.3.0] - 2026-12-30
 
 ### Changed

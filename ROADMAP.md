@@ -1,6 +1,6 @@
 # RepoDocs AI Roadmap
 
-Updated 30 December 2026. Current release: [v2.3.0](https://github.com/SulagnaSasmal/repodocs-ai/releases/tag/v2.3.0).
+Updated 30 December 2026. Current release: [v2.3.1](https://github.com/SulagnaSasmal/repodocs-ai/releases/tag/v2.3.1).
 
 ## Current product
 

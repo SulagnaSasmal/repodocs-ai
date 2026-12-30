@@ -131,11 +131,11 @@ Install the `repodocs-ai` command, set up a docs repository, generate docs from 
 > Requires Node.js 22.12 or later. Check with `node --version`.
 
 ```bash
-npm install -g github:SulagnaSasmal/repodocs-ai#v2.3.0
+npm install -g github:SulagnaSasmal/repodocs-ai#v2.3.1
 repodocs-ai init company-docs
 ```
 
-Or run any command once without installing, with `npx --yes github:SulagnaSasmal/repodocs-ai#v2.3.0 <command>`. Paths resolve from the folder you run the command in. Run `repodocs-ai help` for every command.
+Or run any command once without installing, with `npx --yes github:SulagnaSasmal/repodocs-ai#v2.3.1 <command>`. Paths resolve from the folder you run the command in. Run `repodocs-ai help` for every command.
 
 If PowerShell says "running scripts is disabled on this system", use Command Prompt, where the Quick Start commands work as written. To stay in PowerShell, type `npm.cmd`, `npx.cmd` and `repodocs-ai.cmd` in place of `npm`, `npx` and `repodocs-ai` in every command.
 

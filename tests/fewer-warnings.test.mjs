@@ -52,6 +52,39 @@ describe("Performance Notes", () => {
   });
 });
 
+describe("owner warnings", () => {
+  const paths = Object.fromEntries(Array.from({ length: 7 }, (_, index) => [`/books${index}`, get()]));
+  const generateAs = async (...owner) => {
+    run("init", "docs");
+    await generate(paths);
+    expect(run("generate", "specs/api.json", "docs/generated", ...owner).code).toBe(0);
+    return run("validate", "docs/generated", "--specs", "specs").output.split("\n").filter((line) => /^ *- .*owner/.test(line));
+  };
+
+  it("report an owner missing from the registry once, with the page count, and first", async () => {
+    const lines = await generateAs("--owner", "api-team");
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatch(/owner 'api-team' is not listed in docs\/schema\/owners-registry\.md, on 8 pages: docs\/generated\/api-overview\.md, .* and 3 more\. Add it there/);
+    const first = run("validate", "docs/generated").output.split("\n").find((line) => /^ *- /.test(line));
+    expect(first).toBe(lines[0]);
+    await fs.appendFile(path.join(work, "docs", "schema", "owners-registry.md"), "\n| Owner Identifier | Team |\n| --- | --- |\n| `api-team` | API |\n");
+    expect(run("validate", "docs/generated").output).not.toContain("api-team");
+  });
+
+  it("report pages with no owner once", async () => {
+    const lines = await generateAs();
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toContain("owner is 'unassigned', on 8 pages: ");
+  });
+
+  it("name the page when only one has the problem", async () => {
+    await generateAs("--owner", "payments-eng");
+    const file = path.join(work, "docs", "generated", "endpoints", "get-books1.md");
+    await fs.writeFile(file, (await fs.readFile(file, "utf8")).replace("payments-eng", "ghost-team"));
+    expect(run("validate", "docs/generated").output).toContain("- docs/generated/endpoints/get-books1.md: owner 'ghost-team' is not listed in docs/schema/owners-registry.md. Add it there");
+  });
+});
+
 describe("the count of warnings by type", () => {
   it("comes before a long list, and adds up to the total", async () => {
     await generate(Object.fromEntries(Array.from({ length: 12 }, (_, index) => [`/books${index}/{id}`, get({ parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }] })])));
@@ -67,6 +100,6 @@ describe("the count of warnings by type", () => {
   it("is left out of a short list, and puts unknown types last", () => {
     expect(warningSummary(["a.md: something"])).toBe("");
     const rows = warningSummary([...Array(9).fill("a.md: something new"), ...Array(2).fill("a.md: owner is 'unassigned'. Set it")]).split("\n").filter((line) => /^ +\d/.test(line));
-    expect(rows).toEqual(["  2  page with no owner: generate with --owner", "  9  other"]);
+    expect(rows).toEqual(["  2  no owner set: generate with --owner", "  9  other"]);
   });
 });

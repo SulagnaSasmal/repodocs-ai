@@ -15,11 +15,11 @@ Install the `repodocs-ai` command, set up a docs repository, generate docs from 
 On Windows, use Command Prompt to copy the commands in this guide as written. In PowerShell, you may need to add `.cmd` to each one: see [If PowerShell Blocks the Command](#if-powershell-blocks-the-command).
 
 ```bash
-npm install -g github:SulagnaSasmal/repodocs-ai#v2.3.0
+npm install -g github:SulagnaSasmal/repodocs-ai#v2.3.1
 repodocs-ai --version
 ```
 
-To run a command once without installing, use `npx --yes github:SulagnaSasmal/repodocs-ai#v2.3.0 <command>`. Run `repodocs-ai help` for every command. Paths resolve from the folder you run the command in.
+To run a command once without installing, use `npx --yes github:SulagnaSasmal/repodocs-ai#v2.3.1 <command>`. Run `repodocs-ai help` for every command. Paths resolve from the folder you run the command in.
 
 ### If PowerShell Blocks the Command
 
@@ -28,7 +28,7 @@ With the default security setting on Windows, PowerShell stops `npm` and `repodo
 To stay in PowerShell, type `npm.cmd`, `npx.cmd` and `repodocs-ai.cmd` in place of `npm`, `npx` and `repodocs-ai`. Do this for every command in this guide, and for the commands the tool prints. For example:
 
 ```powershell
-npm.cmd install -g github:SulagnaSasmal/repodocs-ai#v2.3.0
+npm.cmd install -g github:SulagnaSasmal/repodocs-ai#v2.3.1
 repodocs-ai.cmd --version
 repodocs-ai.cmd init demo-docs --with-examples
 ```
@@ -117,7 +117,7 @@ Fix the spec where you can, then generate again: one example there can clear war
 
 ## Turn On CI
 
-Push `company-docs` to GitHub. The workflow in `.github/workflows/docs-validate.yml` runs on every pull request and on every push to `main`. It validates `generated/` and `docs/` against `openapi/`, with the same RepoDocs AI version that created the repository. It fails until there is at least one Markdown doc to check. To pin an exact commit instead of a release tag, replace `#v2.3.0` (or whichever version) in the workflow's `npx` line with the commit SHA.
+Push `company-docs` to GitHub. The workflow in `.github/workflows/docs-validate.yml` runs on every pull request and on every push to `main`. It validates `generated/` and `docs/` against `openapi/`, with the same RepoDocs AI version that created the repository. It fails until there is at least one Markdown doc to check. To pin an exact commit instead of a release tag, replace `#v2.3.1` (or whichever version) in the workflow's `npx` line with the commit SHA.
 
 ## Work on RepoDocs AI Itself
 
