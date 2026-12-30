@@ -12,12 +12,17 @@ Docusaurus and its plugins retain older transitive dependency ranges. These over
 
 Reassess the overrides when the parent packages adopt patched versions. Do not use `npm audit fix --force` to downgrade the search plugin automatically.
 
-## Known open advisories
+## Local stand-ins
 
-The `domutils` advisories from December 2026 are fixed only in version 4.1.0 or later. Version 4 removed functions, such as `isTag`, that `css-select` 4 and 5 call, and `cheerio-select` 2.1.0 (used by the search plugin through `cheerio`) does not work with `css-select` 7. Overriding either package makes the site build fail while the search index is generated. The site build uses `domutils` to process this repository's own pages. Add the override when `cheerio` supports `domutils` 4.
+Two packages cannot be fixed with a version override alone. `package.json` lists each one as a dependency that points at a folder in `compat/`, and an override makes every other package use that folder.
 
-Eight `html-minifier-terser` advisories were published on 30 December 2026, two of them high severity: [GHSA-fqqw-8w82-9whr](https://github.com/advisories/GHSA-fqqw-8w82-9whr) (template injection) and [GHSA-8hjf-fpv2-qp3w](https://github.com/advisories/GHSA-8hjf-fpv2-qp3w) (denial of service). They cover every version up to 8.0.0, the latest, so there is no patched version to override with. Docusaurus uses 7.2.0, and `html-webpack-plugin` brings in 6.1.0. The site build uses the package to minify this repository's own pages, so an attacker would first need a harmful page merged here. Update when a patched version is released and Docusaurus works with it.
+- `compat/domutils` replaces `domutils`. The advisories from December 2026 are fixed only in version 4.1.0 or later, which removed seven functions, such as `isTag`, that `cheerio`, `css-select` 4 and 5, and `htmlparser2` still call. The stand-in is the patched version 4 with those functions added back. Remove it when those packages support `domutils` 4.
+- `compat/html-minifier` replaces `html-minifier-terser`. Eight advisories were published on 30 December 2026, including [GHSA-fqqw-8w82-9whr](https://github.com/advisories/GHSA-fqqw-8w82-9whr) and [GHSA-8hjf-fpv2-qp3w](https://github.com/advisories/GHSA-8hjf-fpv2-qp3w). They cover every version up to 8.0.0, the latest, so there is no patched version to use. The stand-in returns the HTML unchanged, which makes the pages about 2% larger. Remove it when a patched version is released and Docusaurus works with it.
+
+To remove a stand-in, delete its folder, its dependency and its override, then run `npm install` and check the build.
+
+If `npm install` adds a `compat/` path inside another package's folder to `package-lock.json`, the link is broken, even though `npm audit` reports no problems. Check with `npm ls domutils html-minifier-terser`, which must not report anything as invalid.
 
 ## Verification
 
-After the 28 December 2026 updates, `npm audit` reported only the `domutils` advisories and the packages that depend on it, and `npm run build` completed, added the content-security policy to 24 pages and produced the same search index as before. The local development server was last checked on 20 December 2026. These results are a dependency-maintenance check, not a full security audit. CI builds the website before merge; deployment builds it again from `main`.
+On 30 December 2026, after a clean `npm ci`, `npm audit` reported no vulnerabilities. `npm run build` completed and added the content-security policy to 24 pages. The text of every page and the search index matched the previous build. All 24 pages opened in Chrome without errors, search returned results, and the local development server served the home page. These results are a dependency-maintenance check, not a full security audit. CI builds the website before merge; deployment builds it again from `main`.

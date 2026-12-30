@@ -1,0 +1,7 @@
+{
+  "name": "no-html-minifier",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Stands in for html-minifier-terser and leaves HTML as it is",
+  "main": "index.js"
+}
