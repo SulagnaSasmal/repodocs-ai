@@ -152,7 +152,7 @@ const config: Config = {
           ]
         }
       ],
-      copyright: `Copyright ${new Date().getFullYear()} RepoDocs AI`
+      copyright: `Copyright ${new Date().getFullYear()} RepoDocs AI. By <a class="footer__link-item" style="text-decoration: underline" href="https://sulagnasasmal.com/">Sulagna Sasmal</a>`
     }
   } satisfies Preset.ThemeConfig
 };
