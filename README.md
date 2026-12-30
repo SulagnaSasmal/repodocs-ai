@@ -422,7 +422,7 @@ The published site at [sulagnasasmal.github.io/repodocs-ai](https://sulagnasasma
 - `npm run export:notion`
 
 See `docs/roadmap-spec-summary.md` for a direct map between the specification, roadmap, current phase coverage, and remaining gaps.
-The published version is at [sulagnasasmal.github.io/repodocs-ai/spec-summary.html](https://sulagnasasmal.github.io/repodocs-ai/spec-summary.html).
+The published version is at [sulagnasasmal.github.io/repodocs-ai/docs/roadmap-spec-summary](https://sulagnasasmal.github.io/repodocs-ai/docs/roadmap-spec-summary).
 See `docs/spec-scorecard.md` for a strict 17-section scorecard against the product specification in `docs/product-specification.md`.
 
 ## Feedback Loop

@@ -24,7 +24,7 @@ const config: Config = {
           path: "../docs",
           routeBasePath: "docs",
           sidebarPath: "./sidebars.ts",
-          editUrl: "https://github.com/SulagnaSasmal/repodocs-ai/tree/main/"
+          editUrl: ({ docPath }) => `https://github.com/SulagnaSasmal/repodocs-ai/blob/main/docs/${docPath}`
         },
         blog: false,
         theme: {
